@@ -171,14 +171,13 @@ fn enchantments(s: &Slot) -> Vec<(u8, i32)> {
         .collect()
 }
 
-/// Linhas da dica que entram na busca (`ItemStack.getTooltip`): nome, encantamentos e lore.
+/// Linhas da dica que entram na busca (`ItemStack.getTooltip`): nome, `addInformation` (poção), encantamentos na ordem
+/// do NBT e lore.
 pub fn tooltip_text(s: &Slot, lang: &Lang) -> Vec<String> {
     let mut lines = crate::gui_container::item_tooltip(s, lang);
-    for (id, lvl) in enchantments(s) {
-        if let Some(n) = crate::enchant::translated_name(id, lvl) {
-            lines.insert(1, n);
-        }
-    }
+    let at = lines.len() - s.lore().len();
+    let ench: Vec<String> = enchantments(s).into_iter().filter_map(|(id, lvl)| crate::enchant::translated_name(id, lvl)).collect();
+    lines.splice(at..at, ench);
     lines
 }
 

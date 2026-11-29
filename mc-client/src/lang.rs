@@ -38,6 +38,12 @@ impl Lang {
         self.map.get(key).map(String::as_str)
     }
 
+    /// Idioma montado de um texto `.lang` (testes).
+    #[cfg(test)]
+    pub(crate) fn from_text(text: &str) -> Self {
+        Self::layered(None, Some(text))
+    }
+
     /// Junta outro idioma por cima (o Locale da 1.8 carrega en_US e depois o escolhido).
     fn overlay(&mut self, text: &str) {
         for line in text.lines() {
@@ -154,6 +160,15 @@ pub fn available() -> Vec<(String, String)> {
 }
 
 impl Lang {
+
+    /// `ItemStack.getDisplayName` sem nome próprio: a poção monta o nome pelos efeitos (`ItemPotion`), os outros
+    /// itens pelo id e pelo dano.
+    pub fn stack_name(&self, s: &mc_protocol::nbt::Slot) -> Option<String> {
+        if s.id == crate::potion::item::ID {
+            return Some(crate::potion::item::display_name(s, self));
+        }
+        self.item_name(s.id, s.damage)
+    }
 
     /// Nome padrão do item (como `ItemStack.getDisplayName` sem nome customizado).
     pub fn item_name(&self, id: i16, damage: i16) -> Option<String> {

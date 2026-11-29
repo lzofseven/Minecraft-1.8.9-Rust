@@ -1,0 +1,1147 @@
+# Gerado por scripts/gen_potions/gen.sh: ItemPotion.getItemStackDisplayName e addInformation do
+# jogo original com traduções sintéticas ("[chave]"). "lang" = tradução usada; "dano"/"custom" abrem um caso;
+# "nome" e "dica" são a saída.
+lang item.potion.name=[item.potion.name]
+lang item.emptyPotion.name=[item.emptyPotion.name]
+lang potion.effects.whenDrank=[potion.effects.whenDrank]
+lang potion.empty=[potion.empty]
+lang potion.moveSpeed=[potion.moveSpeed]
+lang potion.moveSlowdown=[potion.moveSlowdown]
+lang potion.digSpeed=[potion.digSpeed]
+lang potion.digSlowDown=[potion.digSlowDown]
+lang potion.damageBoost=[potion.damageBoost]
+lang potion.heal=[potion.heal]
+lang potion.harm=[potion.harm]
+lang potion.jump=[potion.jump]
+lang potion.confusion=[potion.confusion]
+lang potion.regeneration=[potion.regeneration]
+lang potion.resistance=[potion.resistance]
+lang potion.fireResistance=[potion.fireResistance]
+lang potion.waterBreathing=[potion.waterBreathing]
+lang potion.invisibility=[potion.invisibility]
+lang potion.blindness=[potion.blindness]
+lang potion.nightVision=[potion.nightVision]
+lang potion.hunger=[potion.hunger]
+lang potion.weakness=[potion.weakness]
+lang potion.poison=[potion.poison]
+lang potion.wither=[potion.wither]
+lang potion.healthBoost=[potion.healthBoost]
+lang potion.absorption=[potion.absorption]
+lang potion.saturation=[potion.saturation]
+lang potion.moveSpeed.postfix=[potion.moveSpeed.postfix]
+lang potion.moveSlowdown.postfix=[potion.moveSlowdown.postfix]
+lang potion.digSpeed.postfix=[potion.digSpeed.postfix]
+lang potion.digSlowDown.postfix=[potion.digSlowDown.postfix]
+lang potion.damageBoost.postfix=[potion.damageBoost.postfix]
+lang potion.weakness.postfix=[potion.weakness.postfix]
+lang potion.heal.postfix=[potion.heal.postfix]
+lang potion.harm.postfix=[potion.harm.postfix]
+lang potion.jump.postfix=[potion.jump.postfix]
+lang potion.confusion.postfix=[potion.confusion.postfix]
+lang potion.regeneration.postfix=[potion.regeneration.postfix]
+lang potion.resistance.postfix=[potion.resistance.postfix]
+lang potion.fireResistance.postfix=[potion.fireResistance.postfix]
+lang potion.waterBreathing.postfix=[potion.waterBreathing.postfix]
+lang potion.invisibility.postfix=[potion.invisibility.postfix]
+lang potion.blindness.postfix=[potion.blindness.postfix]
+lang potion.nightVision.postfix=[potion.nightVision.postfix]
+lang potion.hunger.postfix=[potion.hunger.postfix]
+lang potion.poison.postfix=[potion.poison.postfix]
+lang potion.wither.postfix=[potion.wither.postfix]
+lang potion.healthBoost.postfix=[potion.healthBoost.postfix]
+lang potion.absorption.postfix=[potion.absorption.postfix]
+lang potion.saturation.postfix=[potion.saturation.postfix]
+lang potion.potency.0=
+lang potion.potency.1=[potion.potency.1]
+lang potion.potency.2=[potion.potency.2]
+lang potion.potency.3=[potion.potency.3]
+lang potion.prefix.grenade=[potion.prefix.grenade]
+lang potion.prefix.mundane=[potion.prefix.mundane]
+lang potion.prefix.uninteresting=[potion.prefix.uninteresting]
+lang potion.prefix.bland=[potion.prefix.bland]
+lang potion.prefix.clear=[potion.prefix.clear]
+lang potion.prefix.milky=[potion.prefix.milky]
+lang potion.prefix.diffuse=[potion.prefix.diffuse]
+lang potion.prefix.artless=[potion.prefix.artless]
+lang potion.prefix.thin=[potion.prefix.thin]
+lang potion.prefix.awkward=[potion.prefix.awkward]
+lang potion.prefix.flat=[potion.prefix.flat]
+lang potion.prefix.bulky=[potion.prefix.bulky]
+lang potion.prefix.bungling=[potion.prefix.bungling]
+lang potion.prefix.buttered=[potion.prefix.buttered]
+lang potion.prefix.smooth=[potion.prefix.smooth]
+lang potion.prefix.suave=[potion.prefix.suave]
+lang potion.prefix.debonair=[potion.prefix.debonair]
+lang potion.prefix.thick=[potion.prefix.thick]
+lang potion.prefix.elegant=[potion.prefix.elegant]
+lang potion.prefix.fancy=[potion.prefix.fancy]
+lang potion.prefix.charming=[potion.prefix.charming]
+lang potion.prefix.dashing=[potion.prefix.dashing]
+lang potion.prefix.refined=[potion.prefix.refined]
+lang potion.prefix.cordial=[potion.prefix.cordial]
+lang potion.prefix.sparkling=[potion.prefix.sparkling]
+lang potion.prefix.potent=[potion.prefix.potent]
+lang potion.prefix.foul=[potion.prefix.foul]
+lang potion.prefix.odorless=[potion.prefix.odorless]
+lang potion.prefix.rank=[potion.prefix.rank]
+lang potion.prefix.harsh=[potion.prefix.harsh]
+lang potion.prefix.acrid=[potion.prefix.acrid]
+lang potion.prefix.gross=[potion.prefix.gross]
+lang potion.prefix.stinky=[potion.prefix.stinky]
+lang attribute.modifier.plus.0=+%d %s
+lang attribute.modifier.plus.1=+%d%% %s
+lang attribute.modifier.plus.2=+%d%% %s
+lang attribute.modifier.take.0=-%d %s
+lang attribute.modifier.take.1=-%d%% %s
+lang attribute.modifier.take.2=-%d%% %s
+lang attribute.name.horse.jumpStrength=[attribute.name.horse.jumpStrength]
+lang attribute.name.zombie.spawnReinforcements=[attribute.name.zombie.spawnReinforcements]
+lang attribute.name.generic.maxHealth=[attribute.name.generic.maxHealth]
+lang attribute.name.generic.followRange=[attribute.name.generic.followRange]
+lang attribute.name.generic.knockbackResistance=[attribute.name.generic.knockbackResistance]
+lang attribute.name.generic.movementSpeed=[attribute.name.generic.movementSpeed]
+lang attribute.name.generic.attackDamage=[attribute.name.generic.attackDamage]
+dano 0
+nome [item.emptyPotion.name]
+dano 1
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] (0:45)
+dano 2
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 3
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (3:00)
+dano 4
+nome [potion.poison.postfix]
+dica §c[potion.poison] (0:45)
+dano 5
+nome [potion.heal.postfix]
+dica §7[potion.heal]
+dano 6
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (3:00)
+dano 7
+nome [potion.prefix.clear] [item.potion.name]
+dica §7[potion.empty]
+dano 8
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 9
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 10
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 11
+nome [potion.jump.postfix]
+dica §7[potion.jump] (3:00)
+dano 12
+nome [potion.harm.postfix]
+dica §c[potion.harm]
+dano 13
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (3:00)
+dano 14
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (3:00)
+dano 15
+nome [potion.prefix.thin] [item.potion.name]
+dica §7[potion.empty]
+dano 16
+nome [potion.prefix.awkward] [item.potion.name]
+dica §7[potion.empty]
+dano 17
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] (0:45)
+dano 18
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 19
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (3:00)
+dano 20
+nome [potion.poison.postfix]
+dica §c[potion.poison] (0:45)
+dano 21
+nome [potion.heal.postfix]
+dica §7[potion.heal]
+dano 22
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (3:00)
+dano 23
+nome [potion.prefix.bungling] [item.potion.name]
+dica §7[potion.empty]
+dano 24
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 25
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 26
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 27
+nome [potion.jump.postfix]
+dica §7[potion.jump] (3:00)
+dano 28
+nome [potion.harm.postfix]
+dica §c[potion.harm]
+dano 29
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (3:00)
+dano 30
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (3:00)
+dano 31
+nome [potion.prefix.debonair] [item.potion.name]
+dica §7[potion.empty]
+dano 32
+nome [potion.prefix.thick] [item.potion.name]
+dica §7[potion.empty]
+dano 33
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:22)
+dano 34
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 35
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (3:00)
+dano 36
+nome [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:22)
+dano 37
+nome [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 38
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (3:00)
+dano 39
+nome [potion.prefix.charming] [item.potion.name]
+dica §7[potion.empty]
+dano 40
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 41
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 42
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 43
+nome [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (1:30)
+dano 44
+nome [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 45
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (3:00)
+dano 46
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (3:00)
+dano 47
+nome [potion.prefix.sparkling] [item.potion.name]
+dica §7[potion.empty]
+dano 48
+nome [potion.prefix.potent] [item.potion.name]
+dica §7[potion.empty]
+dano 49
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:22)
+dano 50
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 51
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (3:00)
+dano 52
+nome [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:22)
+dano 53
+nome [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 54
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (3:00)
+dano 55
+nome [potion.prefix.rank] [item.potion.name]
+dica §7[potion.empty]
+dano 56
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 57
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 58
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 59
+nome [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (1:30)
+dano 60
+nome [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 61
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (3:00)
+dano 62
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (3:00)
+dano 63
+nome [potion.prefix.stinky] [item.potion.name]
+dica §7[potion.empty]
+dano 64
+nome [potion.prefix.mundane] [item.potion.name]
+dica §7[potion.empty]
+dano 65
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] (2:00)
+dano 66
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (8:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 67
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (8:00)
+dano 68
+nome [potion.poison.postfix]
+dica §c[potion.poison] (2:00)
+dano 69
+nome [potion.heal.postfix]
+dica §7[potion.heal]
+dano 70
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (8:00)
+dano 71
+nome [potion.prefix.clear] [item.potion.name]
+dica §7[potion.empty]
+dano 72
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 73
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (8:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 74
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 75
+nome [potion.jump.postfix]
+dica §7[potion.jump] (8:00)
+dano 76
+nome [potion.harm.postfix]
+dica §c[potion.harm]
+dano 77
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (8:00)
+dano 78
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (8:00)
+dano 79
+nome [potion.prefix.thin] [item.potion.name]
+dica §7[potion.empty]
+dano 80
+nome [potion.prefix.awkward] [item.potion.name]
+dica §7[potion.empty]
+dano 81
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] (2:00)
+dano 82
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (8:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 83
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (8:00)
+dano 84
+nome [potion.poison.postfix]
+dica §c[potion.poison] (2:00)
+dano 85
+nome [potion.heal.postfix]
+dica §7[potion.heal]
+dano 86
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (8:00)
+dano 87
+nome [potion.prefix.bungling] [item.potion.name]
+dica §7[potion.empty]
+dano 88
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 89
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (8:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 90
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 91
+nome [potion.jump.postfix]
+dica §7[potion.jump] (8:00)
+dano 92
+nome [potion.harm.postfix]
+dica §c[potion.harm]
+dano 93
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (8:00)
+dano 94
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (8:00)
+dano 95
+nome [potion.prefix.debonair] [item.potion.name]
+dica §7[potion.empty]
+dano 96
+nome [potion.prefix.thick] [item.potion.name]
+dica §7[potion.empty]
+dano 97
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (1:00)
+dano 98
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 99
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (8:00)
+dano 100
+nome [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (1:00)
+dano 101
+nome [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 102
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (8:00)
+dano 103
+nome [potion.prefix.charming] [item.potion.name]
+dica §7[potion.empty]
+dano 104
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 105
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 106
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 107
+nome [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (4:00)
+dano 108
+nome [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 109
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (8:00)
+dano 110
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (8:00)
+dano 111
+nome [potion.prefix.sparkling] [item.potion.name]
+dica §7[potion.empty]
+dano 112
+nome [potion.prefix.potent] [item.potion.name]
+dica §7[potion.empty]
+dano 113
+nome [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (1:00)
+dano 114
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 115
+nome [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (8:00)
+dano 116
+nome [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (1:00)
+dano 117
+nome [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 118
+nome [potion.nightVision.postfix]
+dica §7[potion.nightVision] (8:00)
+dano 119
+nome [potion.prefix.rank] [item.potion.name]
+dica §7[potion.empty]
+dano 120
+nome [potion.weakness.postfix]
+dica §c[potion.weakness] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 121
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 122
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (4:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 123
+nome [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (4:00)
+dano 124
+nome [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 125
+nome [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (8:00)
+dano 126
+nome [potion.invisibility.postfix]
+dica §7[potion.invisibility] (8:00)
+dano 127
+nome [potion.prefix.stinky] [item.potion.name]
+dica §7[potion.empty]
+dano 16384
+nome [potion.prefix.mundane] [item.potion.name]
+dica §7[potion.empty]
+dano 16385
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] (0:33)
+dano 16386
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (2:15)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 16387
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (2:15)
+dano 16388
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] (0:33)
+dano 16389
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal]
+dano 16390
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (2:15)
+dano 16391
+nome [potion.prefix.clear] [item.potion.name]
+dica §7[potion.empty]
+dano 16392
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16393
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (2:15)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 16394
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16395
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] (2:15)
+dano 16396
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm]
+dano 16397
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (2:15)
+dano 16398
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (2:15)
+dano 16399
+nome [potion.prefix.thin] [item.potion.name]
+dica §7[potion.empty]
+dano 16400
+nome [potion.prefix.awkward] [item.potion.name]
+dica §7[potion.empty]
+dano 16401
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] (0:33)
+dano 16402
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (2:15)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 16403
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (2:15)
+dano 16404
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] (0:33)
+dano 16405
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal]
+dano 16406
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (2:15)
+dano 16407
+nome [potion.prefix.bungling] [item.potion.name]
+dica §7[potion.empty]
+dano 16408
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16409
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (2:15)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 16410
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16411
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] (2:15)
+dano 16412
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm]
+dano 16413
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (2:15)
+dano 16414
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (2:15)
+dano 16415
+nome [potion.prefix.debonair] [item.potion.name]
+dica §7[potion.empty]
+dano 16416
+nome [potion.prefix.thick] [item.potion.name]
+dica §7[potion.empty]
+dano 16417
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:16)
+dano 16418
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 16419
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (2:15)
+dano 16420
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:16)
+dano 16421
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 16422
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (2:15)
+dano 16423
+nome [potion.prefix.charming] [item.potion.name]
+dica §7[potion.empty]
+dano 16424
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16425
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 16426
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16427
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (1:07)
+dano 16428
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 16429
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (2:15)
+dano 16430
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (2:15)
+dano 16431
+nome [potion.prefix.sparkling] [item.potion.name]
+dica §7[potion.empty]
+dano 16432
+nome [potion.prefix.potent] [item.potion.name]
+dica §7[potion.empty]
+dano 16433
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:16)
+dano 16434
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 16435
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (2:15)
+dano 16436
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:16)
+dano 16437
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 16438
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (2:15)
+dano 16439
+nome [potion.prefix.rank] [item.potion.name]
+dica §7[potion.empty]
+dano 16440
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16441
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 16442
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (1:07)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16443
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (1:07)
+dano 16444
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 16445
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (2:15)
+dano 16446
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (2:15)
+dano 16447
+nome [potion.prefix.stinky] [item.potion.name]
+dica §7[potion.empty]
+dano 16448
+nome [potion.prefix.mundane] [item.potion.name]
+dica §7[potion.empty]
+dano 16449
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] (1:30)
+dano 16450
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (6:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 16451
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (6:00)
+dano 16452
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] (1:30)
+dano 16453
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal]
+dano 16454
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (6:00)
+dano 16455
+nome [potion.prefix.clear] [item.potion.name]
+dica §7[potion.empty]
+dano 16456
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16457
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (6:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 16458
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16459
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] (6:00)
+dano 16460
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm]
+dano 16461
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (6:00)
+dano 16462
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (6:00)
+dano 16463
+nome [potion.prefix.thin] [item.potion.name]
+dica §7[potion.empty]
+dano 16464
+nome [potion.prefix.awkward] [item.potion.name]
+dica §7[potion.empty]
+dano 16465
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] (1:30)
+dano 16466
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (6:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dano 16467
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (6:00)
+dano 16468
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] (1:30)
+dano 16469
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal]
+dano 16470
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (6:00)
+dano 16471
+nome [potion.prefix.bungling] [item.potion.name]
+dica §7[potion.empty]
+dano 16472
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16473
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (6:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+130% [attribute.name.generic.attackDamage]
+dano 16474
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16475
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] (6:00)
+dano 16476
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm]
+dano 16477
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (6:00)
+dano 16478
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (6:00)
+dano 16479
+nome [potion.prefix.debonair] [item.potion.name]
+dica §7[potion.empty]
+dano 16480
+nome [potion.prefix.thick] [item.potion.name]
+dica §7[potion.empty]
+dano 16481
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:45)
+dano 16482
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 16483
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (6:00)
+dano 16484
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:45)
+dano 16485
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 16486
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (6:00)
+dano 16487
+nome [potion.prefix.charming] [item.potion.name]
+dica §7[potion.empty]
+dano 16488
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16489
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 16490
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16491
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (3:00)
+dano 16492
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 16493
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (6:00)
+dano 16494
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (6:00)
+dano 16495
+nome [potion.prefix.sparkling] [item.potion.name]
+dica §7[potion.empty]
+dano 16496
+nome [potion.prefix.potent] [item.potion.name]
+dica §7[potion.empty]
+dano 16497
+nome [potion.prefix.grenade] [potion.regeneration.postfix]
+dica §7[potion.regeneration] [potion.potency.1] (0:45)
+dano 16498
+nome [potion.prefix.grenade] [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] [potion.potency.1] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+40% [attribute.name.generic.movementSpeed]
+dano 16499
+nome [potion.prefix.grenade] [potion.fireResistance.postfix]
+dica §7[potion.fireResistance] (6:00)
+dano 16500
+nome [potion.prefix.grenade] [potion.poison.postfix]
+dica §c[potion.poison] [potion.potency.1] (0:45)
+dano 16501
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dano 16502
+nome [potion.prefix.grenade] [potion.nightVision.postfix]
+dica §7[potion.nightVision] (6:00)
+dano 16503
+nome [potion.prefix.rank] [item.potion.name]
+dica §7[potion.empty]
+dano 16504
+nome [potion.prefix.grenade] [potion.weakness.postfix]
+dica §c[potion.weakness] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+dano 16505
+nome [potion.prefix.grenade] [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+260% [attribute.name.generic.attackDamage]
+dano 16506
+nome [potion.prefix.grenade] [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] (3:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-15% [attribute.name.generic.movementSpeed]
+dano 16507
+nome [potion.prefix.grenade] [potion.jump.postfix]
+dica §7[potion.jump] [potion.potency.1] (3:00)
+dano 16508
+nome [potion.prefix.grenade] [potion.harm.postfix]
+dica §c[potion.harm] [potion.potency.1]
+dano 16509
+nome [potion.prefix.grenade] [potion.waterBreathing.postfix]
+dica §7[potion.waterBreathing] (6:00)
+dano 16510
+nome [potion.prefix.grenade] [potion.invisibility.postfix]
+dica §7[potion.invisibility] (6:00)
+dano 16511
+nome [potion.prefix.stinky] [item.potion.name]
+dica §7[potion.empty]
+custom 8193 5:1:1800,1:0:9600
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] [potion.potency.1] (1:30)
+dica §7[potion.moveSpeed] (8:00)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dica §9+260% [attribute.name.generic.attackDamage]
+custom 8226 
+nome [potion.prefix.elegant] [item.potion.name]
+dica §7[potion.empty]
+custom 16389 6:1:1,19:0:900
+nome [potion.prefix.grenade] [potion.heal.postfix]
+dica §7[potion.heal] [potion.potency.1]
+dica §c[potion.poison] (0:45)
+custom 0 12:0:3600
+nome [item.emptyPotion.name]
+custom 8201 21:4:6000,18:0:40
+nome [potion.healthBoost.postfix]
+dica §7[potion.healthBoost] potion.potency.4 (5:00)
+dica §c[potion.weakness] (0:02)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20 [attribute.name.generic.maxHealth]
+dica §c-0.5 [attribute.name.generic.attackDamage]
+custom 1 21:0:600,1:0:600
+nome [potion.healthBoost.postfix]
+dica §7[potion.healthBoost] (0:30)
+dica §7[potion.moveSpeed] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+4 [attribute.name.generic.maxHealth]
+dica §9+20% [attribute.name.generic.movementSpeed]
+custom 1 1:0:600,21:0:600
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (0:30)
+dica §7[potion.healthBoost] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dica §9+4 [attribute.name.generic.maxHealth]
+custom 1 5:0:600,21:0:600
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (0:30)
+dica §7[potion.healthBoost] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+4 [attribute.name.generic.maxHealth]
+dica §9+130% [attribute.name.generic.attackDamage]
+custom 1 21:0:600,5:0:600
+nome [potion.healthBoost.postfix]
+dica §7[potion.healthBoost] (0:30)
+dica §7[potion.damageBoost] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+4 [attribute.name.generic.maxHealth]
+dica §9+130% [attribute.name.generic.attackDamage]
+custom 1 5:0:600,1:0:600
+nome [potion.damageBoost.postfix]
+dica §7[potion.damageBoost] (0:30)
+dica §7[potion.moveSpeed] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dica §9+130% [attribute.name.generic.attackDamage]
+custom 1 1:0:600,5:0:600
+nome [potion.moveSpeed.postfix]
+dica §7[potion.moveSpeed] (0:30)
+dica §7[potion.damageBoost] (0:30)
+dica 
+dica §5[potion.effects.whenDrank]
+dica §9+20% [attribute.name.generic.movementSpeed]
+dica §9+130% [attribute.name.generic.attackDamage]
+custom 1 2:2:32767,18:-1:600,5:127:20
+nome [potion.moveSlowdown.postfix]
+dica §c[potion.moveSlowdown] [potion.potency.2] (27:18)
+dica §c[potion.weakness] (0:30)
+dica §7[potion.damageBoost] potion.potency.127
+dica 
+dica §5[potion.effects.whenDrank]
+dica §c-45% [attribute.name.generic.movementSpeed]
+dica §9+16640% [attribute.name.generic.attackDamage]
+custom 1 40:0:600,0:0:600,23:0:600
+nome [potion.saturation.postfix]
+dica §7[potion.saturation] (0:30)

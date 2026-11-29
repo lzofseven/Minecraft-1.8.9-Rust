@@ -3,6 +3,8 @@
 
 use crate::gen_hud::POTIONS;
 
+pub mod item;
+
 pub const SPEED: u8 = 1;
 pub const SLOWNESS: u8 = 2;
 pub const CONFUSION: u8 = 9;
