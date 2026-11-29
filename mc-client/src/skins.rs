@@ -21,9 +21,14 @@ pub struct SkinRef {
     pub cape: Option<String>,
 }
 
-/// Só baixa do servidor de texturas da Mojang (a URL vem do servidor do jogo).
+/// `YggdrasilMinecraftSessionService.isWhitelistedDomain` (authlib 1.5.21): só baixa de hosts que terminam em
+/// `.minecraft.net` ou `.mojang.com` (a URL vem do servidor do jogo).
 fn allowed(url: &str) -> bool {
-    ["http://textures.minecraft.net/", "https://textures.minecraft.net/"].iter().any(|p| url.starts_with(p))
+    let Some(rest) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    [".minecraft.net", ".mojang.com"].iter().any(|d| host.ends_with(d))
 }
 
 /// Base64 padrão (com ou sem `=`); ignora espaços e quebras de linha.
@@ -429,6 +434,21 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn dominios_aceitos_como_na_authlib() {
+        assert!(allowed("http://textures.minecraft.net/texture/abc"));
+        assert!(allowed("https://textures.minecraft.net/texture/abc"));
+        assert!(allowed("http://textures.mojang.com/x.png"));
+        assert!(allowed("http://TEXTURES.minecraft.net:80/texture/abc"));
+        // O domínio tem que ser o fim do host, não um pedaço do caminho ou de outro host.
+        assert!(!allowed("http://minecraft.net.evil.com/texture/abc"));
+        assert!(!allowed("http://evil.com/textures.minecraft.net/abc"));
+        assert!(!allowed("http://evil.com#.minecraft.net"));
+        assert!(!allowed("http://user@evil.com/.minecraft.net"));
+        assert!(!allowed("file:///etc/passwd"));
+        assert!(!allowed("ftp://textures.minecraft.net/a"));
     }
 
     #[test]
