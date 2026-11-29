@@ -156,12 +156,63 @@ pub fn gui_left(effects: &Effects, screen_w: i32, x_size: i32) -> i32 {
     }
 }
 
-/// Posição das linhas do painel (`drawActivePotionEffects`): à esquerda do inventário.
-pub fn panel(effects: &Effects, gui_left: i32, gui_top: i32) -> Vec<PanelRow> {
-    let i = gui_left - 124;
+/// Distância do painel do `drawActivePotionEffects` até o guiLeft (o painel começa em guiLeft - 124).
+pub const PANEL_OFFSET: i32 = 124;
+/// Largura do fundo de cada linha do painel (140x32 em `inventory.png`).
+pub const PANEL_W: i32 = 140;
+/// Distância vertical entre as linhas do painel completo (`drawActivePotionEffects`).
+pub const PANEL_STEP: i32 = 33;
+/// Largura de uma linha do painel compacto (só ícone e duração).
+pub const COMPACT_W: i32 = 28;
+/// Altura de uma linha do painel compacto.
+pub const COMPACT_H: i32 = 30;
+/// Espaço entre o inventário e um painel ao lado dele.
+const GAP: i32 = 2;
+
+/// Onde vai a lista de efeitos com o inventário no centro.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placement {
+    /// Painel completo do vanilla com o x dado.
+    Full(i32),
+    /// Coluna compacta (ícone e duração) com o x dado.
+    Compact(i32),
+    /// Não cabe nada sem cobrir o inventário nem sair da tela.
+    Hidden,
+}
+
+/// Com o inventário no centro o guiLeft não anda (o vanilla o empurra para a direita): o painel completo fica à
+/// esquerda se couber, senão à direita; se nenhum lado tem espaço, vira uma coluna compacta; e some se nem ela
+/// couber.
+pub fn centered_placement(gui_left: i32, x_size: i32, screen_w: i32) -> Placement {
+    let right = gui_left + x_size + GAP;
+    if gui_left - PANEL_OFFSET >= 0 {
+        Placement::Full(gui_left - PANEL_OFFSET)
+    } else if right + PANEL_W <= screen_w {
+        Placement::Full(right)
+    } else if gui_left - GAP - COMPACT_W >= 0 {
+        Placement::Compact(gui_left - GAP - COMPACT_W)
+    } else if right + COMPACT_W <= screen_w {
+        Placement::Compact(right)
+    } else {
+        Placement::Hidden
+    }
+}
+
+/// Distância vertical entre as linhas: `drawActivePotionEffects` aperta a lista com mais de 5 efeitos.
+fn row_step(n: i32, normal: i32) -> i32 {
+    if n > 5 {
+        (132 / (n - 1)).min(normal)
+    } else {
+        normal
+    }
+}
+
+/// Linhas do painel (`drawActivePotionEffects`) a partir de `x`, uma a cada `normal` px (ou menos, com muitos
+/// efeitos). O vanilla desenha em `x = guiLeft - PANEL_OFFSET`, de `PANEL_STEP` em `PANEL_STEP`.
+pub fn panel_at(effects: &Effects, x: i32, gui_top: i32, normal: i32) -> Vec<PanelRow> {
+    let i = x;
     let mut j = gui_top;
-    let n = effects.list.len() as i32;
-    let step = if n > 5 { 132 / (n - 1) } else { 33 };
+    let step = row_step(effects.list.len() as i32, normal);
     let mut rows = Vec::new();
     // activePotionsMap é um HashMap<Integer, _>: com ids pequenos a ordem é a dos ids.
     let mut list: Vec<&Effect> = effects.list.iter().collect();
@@ -248,7 +299,7 @@ mod tests {
         e.add(fx(10, 1, 400));
         assert_eq!(gui_left(&e, 427, 176), 160 + (427 - 176 - 200) / 2);
         let left = gui_left(&e, 427, 176);
-        let rows = panel(&e, left, 40);
+        let rows = panel_at(&e, left - PANEL_OFFSET, 40, PANEL_STEP);
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].x, rows[0].y), (left - 124, 40));
         assert_eq!(rows[1].y, 40 + 33);
@@ -261,7 +312,47 @@ mod tests {
         for id in [2, 3, 4, 8] {
             e.add(fx(id, 0, 100));
         }
-        let rows = panel(&e, left, 0);
+        let rows = panel_at(&e, left - PANEL_OFFSET, 0, PANEL_STEP);
         assert_eq!(rows[1].y, 132 / 5);
+    }
+
+    #[test]
+    fn painel_com_inventario_no_centro() {
+        // 960 px de GUI: sobra espaço à esquerda, o painel completo fica no lugar do vanilla.
+        let l = (960 - 176) / 2;
+        assert_eq!(centered_placement(l, 176, 960), Placement::Full(l - 124));
+        // Criativo (195) em 400 px: à esquerda não cabe, à direita também não; coluna compacta à esquerda.
+        let l = (400 - 195) / 2;
+        assert_eq!(centered_placement(l, 195, 400), Placement::Compact(l - 2 - COMPACT_W));
+        // 320 px (a menor escala): 72 px de cada lado, compacta à esquerda.
+        let l = (320 - 176) / 2;
+        assert_eq!(centered_placement(l, 176, 320), Placement::Compact(l - 2 - COMPACT_W));
+        // Esquerda apertada e direita larga (não acontece no centro, mas a regra cobre): painel à direita.
+        assert_eq!(centered_placement(50, 176, 600), Placement::Full(50 + 176 + 2));
+        // Sem espaço nenhum: não desenha.
+        assert_eq!(centered_placement(10, 176, 200), Placement::Hidden);
+        // O painel não passa da posição do vanilla (guiLeft - 124) para cima do inventário nem sai da tela.
+        for w in [320, 400, 455, 640, 960, 1920] {
+            for xs in [176, 195] {
+                let l = (w - xs) / 2;
+                match centered_placement(l, xs, w) {
+                    Placement::Full(x) => assert!(x >= 0 && (x + PANEL_OFFSET <= l || x >= l + xs) && x + PANEL_W <= w, "{w} {xs}"),
+                    Placement::Compact(x) => assert!(x >= 0 && (x + COMPACT_W <= l || x >= l + xs) && x + COMPACT_W <= w, "{w} {xs}"),
+                    Placement::Hidden => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn painel_compacto_aperta_como_o_vanilla() {
+        let mut e = Effects::default();
+        e.add(fx(1, 0, 100));
+        e.add(fx(2, 0, 100));
+        assert_eq!(panel_at(&e, 0, 10, COMPACT_H + 1)[1].y, 10 + COMPACT_H + 1);
+        for id in [3, 4, 5, 8] {
+            e.add(fx(id, 0, 100));
+        }
+        assert_eq!(panel_at(&e, 0, 0, COMPACT_H + 1)[1].y, 132 / 5);
     }
 }
