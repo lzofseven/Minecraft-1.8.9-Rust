@@ -722,9 +722,11 @@ impl Hud {
         }
         let alpha = Self::fade_alpha(age, 60.0);
         if alpha > 8 {
+            // GuiIngame (e GuiIngameForge.renderRecordOverlay): `drawString(s, -getStringWidth(s) / 2, -4, cor)`,
+            // metade inteira da largura e sem sombra.
             let text = text.clone();
-            let tw = ui.text_width(&text);
-            ui.text(cx - tw / 2.0, h - 68.0 - 4.0, &text, (alpha << 24) | 0xFFFFFF, true);
+            let half = ui.string_width(&text) / 2;
+            ui.text(cx - half as f32, h - 68.0 - 4.0, &text, (alpha << 24) | 0xFFFFFF, false);
         }
     }
 
@@ -772,4 +774,28 @@ impl Hud {
 /// Mensagem para o terminal (sem cores).
 pub fn plain(s: &str) -> String {
     strip_codes(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_render::ui::Font;
+
+    #[test]
+    fn barra_de_acao_centrada_com_metade_inteira_e_sem_sombra() {
+        let mut hud = Hud::default();
+        let mut ui = UiBatch::new(Font::fixed_width(6));
+        // Negrito: 6 + 1 = 7 de largura (ímpar). O Java desenha em 100 + (-7 / 2) = 97, não em 96,5.
+        hud.action_bar = Some(("\u{a7}la".into(), hud.ticks));
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        assert!(!ui.vertices.is_empty());
+        let x0 = ui.vertices.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+        assert_eq!(x0, 97.0);
+        // Sem a cópia escura da sombra: só o branco do texto.
+        assert!(ui.vertices.iter().all(|v| v.color[..3] == [255, 255, 255]), "{:?}", ui.vertices.iter().map(|v| v.color).collect::<Vec<_>>());
+        // Some depois de 60 ticks.
+        hud.ticks += 61;
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        assert!(hud.action_bar.is_none());
+    }
 }
