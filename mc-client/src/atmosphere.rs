@@ -4,8 +4,8 @@
 
 use mc_render::sky::{self, Effects, FogIn, FogMode, Medium, SkyWorld};
 use glam::{Mat4, Vec3};
-use mc_render::skygeo::{cloud_draws, sky_draws, weather_draws, CloudFrame, SkyFrame, WeatherFrame, WeatherWorld};
-use mc_render::{Sky, SkyDraw};
+use mc_render::skygeo::{cloud_draws, sky_draws, weather_draws, CloudFrame, SkyFrame, SkyList, WeatherFrame, WeatherWorld};
+use mc_render::Sky;
 use mc_world::blocks::BlockTable;
 use mc_world::chunk::Section;
 use mc_world::World;
@@ -35,10 +35,10 @@ pub struct FrameIn {
 
 pub struct FrameOut {
     pub sky: Sky,
-    pub sky_draws: Vec<SkyDraw>,
+    pub sky_draws: SkyList,
     /// Chuva e neve (`renderRainSnow`).
-    pub weather_draws: Vec<SkyDraw>,
-    pub late_draws: Vec<SkyDraw>,
+    pub weather_draws: SkyList,
+    pub late_draws: SkyList,
 }
 
 /// O mundo carregado visto por `renderRainSnow`.
@@ -85,11 +85,13 @@ pub struct Atmosphere {
     rng: u64,
     /// `EntityRenderer.rainSoundCounter`.
     rain_sound_counter: i32,
+    /// Listas de desenho do céu, da chuva e das nuvens altas devolvidas pelo quadro anterior (`reciclar`).
+    listas: [SkyList; 3],
 }
 
 impl Default for Atmosphere {
     fn default() -> Self {
-        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, flicker: 0.0, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0 }
+        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, flicker: 0.0, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0, listas: Default::default() }
     }
 }
 
@@ -250,10 +252,13 @@ impl Atmosphere {
             lightmap: sky::lightmap(&w, self.flicker, i.gamma, i.fx.night_vision, pt),
         };
 
-        let mut sky_list = Vec::new();
-        let mut late = Vec::new();
+        // As listas do quadro anterior (se o jogo devolveu): mesma memória, sem alocar.
+        let [mut sky_list, mut weather, mut late] = std::mem::take(&mut self.listas);
+        for l in [&mut sky_list, &mut weather, &mut late] {
+            l.clear();
+        }
         if i.render_distance >= 4 {
-            sky_list = sky_draws(&SkyFrame {
+            sky_draws(&SkyFrame {
                 dimension: w.dimension,
                 surface: w.is_surface(),
                 sky_colored: w.is_sky_colored(),
@@ -264,7 +269,7 @@ impl Atmosphere {
                 moon_phase: w.moon_phase(),
                 sunrise: w.sunrise_colors(angle),
                 eye_above_horizon: eye[1] - w.horizon(),
-            });
+            }, &mut sky_list);
             // OptiFine: domo (com a faixa do pôr do sol e o plano de baixo), sol e lua, estrelas.
             use mc_render::skygeo::{SkyBlend, SkyTex};
             sky_list.retain(|d| match (d.tex, d.blend) {
@@ -274,7 +279,7 @@ impl Atmosphere {
                 _ => true,
             });
             if i.clouds != 0 && vis.clouds && w.is_surface() {
-                let c = cloud_draws(&CloudFrame {
+                cloud_draws(&CloudFrame {
                     mode: i.clouds as u8,
                     color: w.cloud_color(angle),
                     eye_y: i.feet[1] as f32,
@@ -282,18 +287,16 @@ impl Atmosphere {
                     ticks: (self.cloud_ticks as f32 + pt) as f64,
                     x: i.feet[0],
                     z: i.feet[2],
-                });
-                if eye[1] < 128.0 {
-                    sky_list.extend(c);
-                } else {
-                    late = c;
-                }
+                }, if eye[1] < 128.0 { &mut sky_list } else { &mut late });
             }
         }
-        let mut weather = if !(vis.rain && vis.weather) { Vec::new() } else { weather_draws(
-            &WeatherFrame { strength: w.rain_strength(), fancy: i.fancy, ticks: self.renderer_ticks, pt, pos: i.pos, feet: i.feet, lightmap: &sky.lightmap },
-            &Ww(world),
-        ) };
+        if vis.rain && vis.weather {
+            weather_draws(
+                &WeatherFrame { strength: w.rain_strength(), fancy: i.fancy, ticks: self.renderer_ticks, pt, pos: i.pos, feet: i.feet, lightmap: &sky.lightmap },
+                &Ww(world),
+                &mut weather,
+            );
+        }
         // `orientCamera` termina com `translate(0, -eyeHeight, 0)`: o mundo, o céu e as nuvens do Java
         // ficam com a origem nos pés e a câmera na altura dos olhos.
         let shift = Mat4::from_translation(Vec3::new(0.0, -i.eye_height as f32, 0.0));
@@ -301,5 +304,10 @@ impl Atmosphere {
             d.model = shift * d.model;
         }
         FrameOut { sky, sky_draws: sky_list, weather_draws: weather, late_draws: late }
+    }
+
+    /// Devolve as listas do quadro (depois do render) para o próximo `frame` reaproveitar.
+    pub fn reciclar(&mut self, sky_draws: SkyList, weather_draws: SkyList, late_draws: SkyList) {
+        self.listas = [sky_draws, weather_draws, late_draws];
     }
 }

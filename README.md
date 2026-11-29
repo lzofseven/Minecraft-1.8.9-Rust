@@ -72,12 +72,20 @@ De onde vem o desempenho:
 - **Partículas por instância:** uma instância por partícula, com o quadrado montado no shader.
 - **Tick paralelo:** entidades e partículas atualizam em várias threads quando são muitas, na mesma ordem do jogo.
 - **Lote único por quadro:** entidades, textos e GUI sobem para a GPU num upload só.
+- **Texturas animadas em lote:** os tiles que mudaram no tick (água, lava, fogo, portal) sobem num envio só, no começo do quadro, em vez de um por nível de mipmap.
+- **Céu sem lixo por quadro:** as listas do céu, das nuvens e da chuva são reaproveitadas entre quadros e as estrelas são calculadas uma vez só.
 
 Para medir na sua máquina:
 
 ```bash
 MINE_RS_STATS=1 target/release/mc-client --test-world --offline
+# Tempo de GPU de cada etapa (céu, terreno, água, GUI...), quando a placa grava timestamps (Vulkan):
+MINE_RS_STATS=1 MINE_RS_STATS_GPU=1 target/release/mc-client --test-world --offline
+# Trajeto fixo de 60 s, sempre igual: média, p99 e pior quadro (CPU e GPU) em rota.json, e o jogo fecha.
+MINE_RS_ROTA=rota.json MINE_RS_TEST_TERRENO=1 MINE_RS_TEST_RADIUS=12 target/release/mc-client --test-world --offline
 ```
+
+Duas medições da rota na mesma máquina são comparáveis; `MINE_RS_ROTA_POSE=1..6` deixa a câmera parada numa das poses do trajeto.
 
 Os gráficos são gerados por [`scripts/gen_docs_graficos.py`](scripts/gen_docs_graficos.py); troque os números e rode de novo.
 
