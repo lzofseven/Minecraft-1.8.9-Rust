@@ -770,7 +770,7 @@ impl Inventory {
                 }
             }
             WinKind::Merchant => merchant_preview(self, ui, l, t, w, h, icons, lang),
-            WinKind::Player => self.draw_effects(ui, l, t),
+            WinKind::Player => self.draw_effects(ui, l, t, xs, w as i32),
             WinKind::Beacon => {
                 let (mx, my) = gui_mouse(self);
                 if let Some(b) = self.ui.beacon_buttons.iter().find(|b| in_rect(mx, my, l + b.x, t + b.y, 22, 22)) {

@@ -820,7 +820,7 @@ pub fn draw(inv: &mut Inventory, ui: &mut UiBatch, w: f32, h: f32, icons: &HashM
     } else if let Some(s) = hovered.and_then(|i| if tab == INVENTORY_TAB && i == BIN { None } else { shown_stack(inv, i) }) {
         gui::tooltip(ui, &tooltip_lines(&s, tab, lang), mx, my, w as i32, h as i32);
     }
-    inv.draw_effects(ui, l, t);
+    inv.draw_effects(ui, l, t, XS, w as i32);
     // Dicas das abas e da lixeira.
     let over_tab = |tab: usize| {
         let (j, k) = tab_origin(tab);
