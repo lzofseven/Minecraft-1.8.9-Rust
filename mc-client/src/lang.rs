@@ -18,15 +18,18 @@ pub struct Lang {
 }
 
 impl Lang {
-    /// Carrega `minecraft/lang/<código>.lang` de toda a pilha de recursos (pacotes por cima).
+    /// Carrega `minecraft/lang/<código>.lang` de toda a pilha de recursos (pacotes por cima), com o en_US por baixo
+    /// como o `Locale.loadLocaleDataFiles` (chave que falta no idioma sai em inglês, não crua).
     pub fn load(code: &str) -> Self {
+        let base = if code == "en_US" { None } else { en_us_text() };
+        Self::layered(base.as_deref(), lang_text(code).as_deref())
+    }
+
+    /// O idioma por cima da base (o en_US).
+    fn layered(base: Option<&str>, text: Option<&str>) -> Self {
         let mut lang = Lang { map: HashMap::new(), keys: ITEM_KEYS.iter().copied().collect() };
-        for text in crate::res::all_text(&format!("assets/minecraft/lang/{code}.lang")) {
-            for line in text.lines() {
-                if let Some((k, v)) = line.split_once('=') {
-                    lang.map.insert(k.to_string(), v.to_string());
-                }
-            }
+        for t in [base, text].into_iter().flatten() {
+            lang.overlay(t);
         }
         lang
     }
@@ -179,6 +182,15 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idioma_com_o_en_us_por_baixo() {
+        let l = Lang::layered(Some("# comentário=x\nitem.potion.name=Potion\npotion.effects.whenDrank=When Applied:"), Some("item.potion.name=Poção"));
+        assert_eq!(l.get("item.potion.name"), Some("Poção"));
+        // A chave que falta no idioma sai do en_US, como no Locale do Java; comentário não vira chave.
+        assert_eq!(l.get("potion.effects.whenDrank"), Some("When Applied:"));
+        assert_eq!(l.get("# comentário"), None);
+    }
 
     #[test]
     #[ignore = "precisa dos assets do Prism nesta máquina"]
