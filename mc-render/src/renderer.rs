@@ -716,6 +716,19 @@ pub fn aabb_visible(planes: &[Vec4; 5], min: Vec3, max: Vec3) -> bool {
     })
 }
 
+/// Formato da superfície e da vista em que tudo é desenhado. Com vistas de outro formato: o sRGB da lista, com a
+/// vista sem sRGB. Sem elas: um formato sem sRGB nos dois; se a superfície só tiver sRGB, a vista é ela mesma
+/// (cores mais claras, mas o jogo abre em vez de fechar no `configure`).
+fn surface_formats(formats: &[wgpu::TextureFormat], view_formats_ok: bool) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+    let first = formats.first().copied().unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
+    if view_formats_ok {
+        let f = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
+        return (f, f.remove_srgb_suffix());
+    }
+    let f = formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(first);
+    (f, f)
+}
+
 /// Alvo do modo fora da tela: mesmo formato e tamanho do surface.
 fn create_offscreen(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -767,7 +780,7 @@ impl Renderer {
 
         let caps = if offscreen {
             wgpu::SurfaceCapabilities {
-                formats: vec![wgpu::TextureFormat::Rgba8UnormSrgb],
+                formats: vec![wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm],
                 present_modes: vec![wgpu::PresentMode::Immediate],
                 alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
                 usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -775,8 +788,11 @@ impl Renderer {
         } else {
             surface.get_capabilities(&adapter)
         };
-        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-        let ui_format = format.remove_srgb_suffix();
+        // Tudo é desenhado pela vista sem sRGB (`ui_format`, gama como no Java). Sem `SURFACE_VIEW_FORMATS` (GL) a
+        // superfície não aceita outra vista: usa direto um formato sem sRGB, que dá os mesmos bytes na tela.
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let view_formats_ok = flags.contains(if offscreen { wgpu::DownlevelFlags::VIEW_FORMATS } else { wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS });
+        let (format, ui_format) = surface_formats(&caps.formats, view_formats_ok);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -2078,6 +2094,20 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::SHADER;
+
+    #[test]
+    fn formato_da_superficie_sem_vistas_nao_pede_view_formats() {
+        use super::surface_formats;
+        use wgpu::TextureFormat::*;
+        // Vulkan: superfície sRGB e a vista sem sRGB.
+        assert_eq!(surface_formats(&[Bgra8Unorm, Bgra8UnormSrgb], true), (Bgra8UnormSrgb, Bgra8Unorm));
+        // GL sem SURFACE_VIEW_FORMATS: o mesmo formato sem sRGB nos dois (o `configure` não pede vistas).
+        assert_eq!(surface_formats(&[Rgba8UnormSrgb, Rgba8Unorm], false), (Rgba8Unorm, Rgba8Unorm));
+        // Só sRGB disponível: abre com a vista igual à superfície.
+        assert_eq!(surface_formats(&[Rgba8UnormSrgb], false), (Rgba8UnormSrgb, Rgba8UnormSrgb));
+        // Sem sRGB na lista com vistas: a vista é o próprio formato.
+        assert_eq!(surface_formats(&[Bgra8Unorm], true), (Bgra8Unorm, Bgra8Unorm));
+    }
 
     /// Corpo de uma função WGSL (do `fn nome(` até a primeira `}`).
     fn corpo(nome: &str) -> &'static str {
