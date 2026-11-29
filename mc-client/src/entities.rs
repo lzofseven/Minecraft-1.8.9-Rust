@@ -625,6 +625,22 @@ pub struct NameBoard {
     pub teams: HashMap<String, (String, String, u8)>,
     pub own_team: Option<String>,
     pub below: Option<(String, HashMap<String, i32>)>,
+    /// Times com `seeFriendlyInvisibles` (bit 2 das opções de amizade do S3E).
+    pub see_invisible: std::collections::HashSet<String>,
+}
+
+impl NameBoard {
+    /// `Entity.isInvisibleToPlayer` / `EntityPlayer.isInvisibleToPlayer` com o jogador local: o espectador vê todo
+    /// invisível, e um jogador invisível do mesmo time que o nosso, com `seeFriendlyInvisibles`, também aparece
+    /// (é assim que muitos servidores mostram os espectadores uns para os outros).
+    pub fn invisible_to_viewer(&self, e: &Entity, viewer_spectator: bool) -> bool {
+        if !e.invisible() || viewer_spectator {
+            return false;
+        }
+        let Kind::Player { name, .. } = &e.kind else { return true };
+        let team = self.player_team.get(name);
+        !(team.is_some() && team == self.own_team.as_ref() && team.is_some_and(|t| self.see_invisible.contains(t)))
+    }
 }
 
 /// A partir de quantas entidades o tick roda em paralelo.
@@ -1445,8 +1461,9 @@ impl Entities {
             // A tinta só precisa saber o que este desenho acrescentou: o instantâneo só é tirado quando há tinta.
             let tint = crate::fx::tint_code(e, partial);
             let before = tint.map(|_| crate::fx::snapshot(&opaque));
-            // Invisível: sumido; só o espectador vê, com alfa 0,15 (`renderModel` com `isInvisibleToPlayer` falso).
-            let ghost = e.invisible() && living && *viewer_spectator;
+            // Invisível: sumido; quem tem `isInvisibleToPlayer` falso (nós espectadores, ou o mesmo time com
+            // seeFriendlyInvisibles) vê com alfa 0,15 (`renderModel`).
+            let ghost = e.invisible() && living && !board.invisible_to_viewer(e, *viewer_spectator);
             // RendererLivingEntity.doRender: invisível pula só o renderModel; as camadas (cabeça no capacete,
             // armadura, item na mão) continuam. É assim que os lobbies fazem as cabeças 3D girando (suportes de
             // armadura invisíveis com uma cabeça) e os itens flutuando.
@@ -1509,7 +1526,7 @@ impl Entities {
                             3 => board.own_team.as_ref().is_none_or(|o| o != t),
                             _ => true,
                         },
-                        None => *gui_enabled && !e.invisible() && e.ridden_by.is_none(),
+                        None => *gui_enabled && !board.invisible_to_viewer(e, *viewer_spectator) && e.ridden_by.is_none(),
                     };
                     let text = match team {
                         Some((_, (pre, suf, _))) => format!("{pre}{name}{suf}"),
@@ -2157,6 +2174,31 @@ mod tests {
 
     fn player_entity() -> Entity {
         Entity::new(1, Kind::Player { uuid: Uuid(2), name: "Steve".into(), skin: None }, [0, 64 * 32, 0], 0.0, 0.0)
+    }
+
+    /// `EntityPlayer.isInvisibleToPlayer` / `Entity.isInvisibleToPlayer` com o jogador local.
+    #[test]
+    fn invisivel_para_o_jogador_local_como_no_vanilla() {
+        let mut steve = player_entity();
+        let mut board = NameBoard::default();
+        assert!(!board.invisible_to_viewer(&steve, false), "visível é visível");
+        steve.meta.insert(0, MetaValue::Byte(0x20));
+        assert!(board.invisible_to_viewer(&steve, false), "invisível sem time some");
+        assert!(!board.invisible_to_viewer(&steve, true), "o espectador vê todo invisível");
+        board.player_team.insert("Steve".into(), "spec".into());
+        board.own_team = Some("spec".into());
+        assert!(board.invisible_to_viewer(&steve, false), "mesmo time sem seeFriendlyInvisibles some");
+        board.see_invisible.insert("spec".into());
+        assert!(!board.invisible_to_viewer(&steve, false), "mesmo time com seeFriendlyInvisibles aparece");
+        board.own_team = Some("vermelho".into());
+        assert!(board.invisible_to_viewer(&steve, false), "outro time some, mesmo com o dele vendo os seus");
+        board.own_team = None;
+        assert!(board.invisible_to_viewer(&steve, false), "sem time próprio some");
+        let mut mob = Entity::new(2, Kind::Mob(54), [0, 0, 0], 0.0, 0.0);
+        mob.meta.insert(0, MetaValue::Byte(0x20));
+        board.own_team = Some("spec".into());
+        assert!(board.invisible_to_viewer(&mob, false), "bicho invisível só o espectador vê");
+        assert!(!board.invisible_to_viewer(&mob, true));
     }
 
     #[test]
