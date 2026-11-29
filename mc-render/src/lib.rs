@@ -4,6 +4,7 @@ pub mod anim;
 mod arena;
 mod assets;
 pub mod container_tex;
+pub mod gpu_tempo;
 pub mod items;
 pub mod particle_pass;
 pub mod resources;
