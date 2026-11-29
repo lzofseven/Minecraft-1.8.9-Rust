@@ -28,6 +28,7 @@ mod gen_banner;
 mod gen_debug;
 mod gen_mapcolors;
 mod gen_hud;
+mod gen_potions;
 mod gen_item_flags;
 mod gui;
 mod hud;

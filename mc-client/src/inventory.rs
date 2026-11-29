@@ -129,10 +129,22 @@ pub fn icon_key(s: &Slot) -> IconKey {
     if let Some(e) = crate::tile_entities::entity_item(s) {
         variant = crate::tile_entities::entity_variant(e);
     }
-    if s.enchanted() {
+    if has_effect(s) {
         variant |= ENCHANTED;
     }
     (s.id, normalize_damage(s.id, s.damage), variant)
+}
+
+/// `ItemStack.hasEffect`, o brilho de encantamento: o `Item.hasEffect` de cada item. O padrão é estar encantado; a
+/// poção brilha com efeito, a maçã dourada encantada pelo dano, e o frasco de experiência, o livro escrito, a estrela do
+/// Nether e o livro encantado sempre (os `hasEffect` sobrescritos no forgeBin 1.8.9).
+pub fn has_effect(s: &Slot) -> bool {
+    match s.id {
+        crate::potion::item::ID => crate::potion::item::has_effect(s),
+        322 => s.damage > 0,
+        384 | 387 | 399 | 403 => true,
+        _ => s.enchanted(),
+    }
 }
 
 pub fn now_ms() -> u64 {
