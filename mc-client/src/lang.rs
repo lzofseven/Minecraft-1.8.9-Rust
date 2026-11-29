@@ -200,10 +200,11 @@ mod tests {
 
     #[test]
     fn idioma_com_o_en_us_por_baixo() {
-        let l = Lang::layered(Some("# comentário=x\nitem.potion.name=Potion\npotion.effects.whenDrank=When Applied:"), Some("item.potion.name=Poção"));
-        assert_eq!(l.get("item.potion.name"), Some("Poção"));
+        // Valores inventados: só a camada de cada um importa.
+        let l = Lang::layered(Some("# comentário=x\nitem.potion.name=nome-base\npotion.effects.whenDrank=dica-base"), Some("item.potion.name=nome-idioma"));
+        assert_eq!(l.get("item.potion.name"), Some("nome-idioma"));
         // A chave que falta no idioma sai do en_US, como no Locale do Java; comentário não vira chave.
-        assert_eq!(l.get("potion.effects.whenDrank"), Some("When Applied:"));
+        assert_eq!(l.get("potion.effects.whenDrank"), Some("dica-base"));
         assert_eq!(l.get("# comentário"), None);
     }
 
