@@ -980,11 +980,12 @@ impl Game {
                     match mode {
                         0 | 2 if exists == (mode == 2) => {
                             let team = sb.teams.entry(name.clone()).or_default();
-                            if let Some((p, s, vis, color)) = prefix {
+                            if let Some((p, s, vis, color, friendly)) = prefix {
                                 team.prefix = p;
                                 team.suffix = s;
                                 team.visibility = vis;
                                 team.color = color;
+                                team.see_friendly_invisibles = friendly & 2 != 0;
                             }
                             if mode == 0 {
                                 for pl in players {
@@ -2054,6 +2055,7 @@ impl Game {
                 player_team: sb.player_team.clone(),
                 teams: sb.teams.iter().map(|(k, t)| (k.clone(), (t.prefix.clone(), t.suffix.clone(), t.visibility))).collect(),
                 own_team: sb.player_team.get(&self.name).cloned(),
+                see_invisible: sb.teams.iter().filter(|(_, t)| t.see_friendly_invisibles).map(|(k, _)| k.clone()).collect(),
                 below: sb.below_name.as_ref().and_then(|o| Some((sb.objectives.get(o)?.clone(), sb.scores.get(o).cloned().unwrap_or_default()))),
             };
         }
@@ -2892,7 +2894,7 @@ impl Game {
         let (n, kind) = v.split_once(':').map_or((v, None), |(a, b)| (a, Some(b)));
         let n: u128 = n.parse().unwrap_or(1);
         let sb = &mut self.hud.scoreboard;
-        sb.teams.insert("a_vip".into(), crate::hud::Team { prefix: "§6[VIP] ".into(), suffix: String::new(), visibility: 0, color: None });
+        sb.teams.insert("a_vip".into(), crate::hud::Team { prefix: "§6[VIP] ".into(), suffix: String::new(), visibility: 0, color: None, see_friendly_invisibles: false });
         for i in 0..n {
             let name = if i == 0 { self.name.clone() } else { format!("Jogador{i}") };
             if i % 3 == 1 {

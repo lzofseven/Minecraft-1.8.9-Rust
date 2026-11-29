@@ -71,8 +71,9 @@ pub enum NetEvent {
     DisplayObjective { position: u8, name: String },
     /// 0x3E: modo 0 criar, 1 remover, 2 atualizar, 3 adicionar, 4 tirar jogadores.
     /// `prefix`: (prefixo, sufixo, visibilidade do nametag: 0 always, 1 never, 2 hideForOtherTeams, 3 hideForOwnTeam,
-    /// cor: `EnumChatFormatting.func_175744_a`, None para RESET ou índice fora das 16 cores).
-    Team { name: String, mode: u8, prefix: Option<(String, String, u8, Option<u8>)>, players: Vec<String> },
+    /// cor: `EnumChatFormatting.func_175744_a`, None para RESET ou índice fora das 16 cores, opções de amizade:
+    /// bit 1 fogo amigo, bit 2 `seeFriendlyInvisibles`).
+    Team { name: String, mode: u8, prefix: Option<(String, String, u8, Option<u8>, u8)>, players: Vec<String> },
     /// S0D: item/orbe pego (`collected`) por `collector`.
     Collect { collected: i32, collector: i32 },
     /// S25: rachadura que outra entidade está fazendo num bloco (0..9; fora disso some).
@@ -353,7 +354,7 @@ async fn run(
                     let _display = r.string()?;
                     let p = r.string()?;
                     let s = r.string()?;
-                    let _friendly = r.u8()?;
+                    let friendly = r.u8()?;
                     let vis = match r.string()?.as_str() {
                         "never" => 1,
                         "hideForOtherTeams" => 2,
@@ -361,7 +362,7 @@ async fn run(
                         _ => 0,
                     };
                     let color = r.u8()? as i8;
-                    prefix = Some((p, s, vis, (0..16).contains(&color).then_some(color as u8)));
+                    prefix = Some((p, s, vis, (0..16).contains(&color).then_some(color as u8), friendly));
                 }
                 let mut players = Vec::new();
                 if mode == 0 || mode == 3 || mode == 4 {
