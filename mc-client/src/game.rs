@@ -711,6 +711,7 @@ impl Game {
             match ev {
                 NetEvent::Status(s) => println!("{s}"),
                 NetEvent::Encrypted(on) => self.hud.tab.heads = on,
+                NetEvent::Profile { uuid } => self.entities.login = Some(uuid),
                 NetEvent::Map(p) => self.entities.apply_map(p),
                 NetEvent::Difficulty(d) => self.difficulty = d,
                 NetEvent::ReducedDebug(on) => self.player.reduced_debug = on,
@@ -3293,7 +3294,7 @@ impl Game {
         // NetHandlerPlayClient novo a cada conexão: o playerInfoMap (lista do tab) começa vazio. O reset_world
         // só limpa as entidades do mundo (o S01/S07 da mesma conexão mantém a lista), então os nicks do servidor
         // anterior ficavam no tab do próximo.
-        self.entities.players.clear();
+        self.entities.new_connection();
         self.clear_server_pack();
         self.reset_world(0);
         self.far.set_world(None, self.renderer.as_mut());

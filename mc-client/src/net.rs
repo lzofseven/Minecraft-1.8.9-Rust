@@ -16,6 +16,9 @@ pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub enum NetEvent {
     Status(String),
     Joined { dimension: i32 },
+    /// S02 (login): o UUID do `GameProfile` com que o servidor conhece o jogador. A skin do próprio jogador é a da
+    /// entrada do tab com este UUID (`AbstractClientPlayer.getPlayerInfo`).
+    Profile { uuid: crate::entity_net::Uuid },
     /// S07: dimensão e o modo de jogo do jogador novo.
     Respawn { dimension: i32, gamemode: u8 },
     /// S20 `generic.movementSpeed`: base e modificadores (uuid, valor, operação) como o servidor mandou.
@@ -136,8 +139,9 @@ pub async fn status(addr: &str) -> Result<(String, u64), BoxErr> {
     Ok((json, t0.elapsed().as_millis() as u64))
 }
 
-/// Conecta e faz o login (offline ou online, conforme o servidor pedir).
-pub async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn Fn(String)) -> Result<Connection, BoxErr> {
+/// Conecta e faz o login (offline ou online, conforme o servidor pedir). Devolve a conexão e o UUID do
+/// `GameProfile` do Login Success (S02), com que o servidor conhece o jogador.
+pub async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn Fn(String)) -> Result<(Connection, String), BoxErr> {
     let (host, port) = resolve_addr(addr).await;
     let mut c = Connection::connect((host.as_str(), port)).await?;
     c.send(&serverbound::handshake(&host, port, 2)).await?;
@@ -166,7 +170,7 @@ pub async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn 
                 let mut r = Reader::new(&p.body);
                 let (uuid, name) = (r.string()?, r.string()?);
                 log(format!("login ok: {name} ({uuid})"));
-                return Ok(c);
+                return Ok((c, uuid));
             }
             id => return Err(format!("pacote de login inesperado 0x{id:02x}").into()),
         }
@@ -204,7 +208,10 @@ async fn run(
     let log = |s: String| {
         let _ = ev.send(NetEvent::Status(s));
     };
-    let conn = login(&addr, &name, session.as_ref(), &log).await?;
+    let (conn, profile_uuid) = login(&addr, &name, session.as_ref(), &log).await?;
+    if let Some(uuid) = crate::entity_net::Uuid::parse(&profile_uuid) {
+        let _ = ev.send(NetEvent::Profile { uuid });
+    }
     let _ = ev.send(NetEvent::Encrypted(conn.encrypted()));
     let (mut reader, mut writer) = conn.into_split();
     tokio::spawn(async move {
@@ -543,3 +550,79 @@ async fn run(
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_protocol::WriteExt;
+    use std::io::{Read, Write};
+
+    /// Servidor falso de uma conexão: lê o handshake e o Login Start, confere o nick e responde com `resposta`
+    /// (id + corpo, sem compressão).
+    fn servidor_de_login(nick: &'static str, resposta: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut quadro = || {
+                let mut n = 0usize;
+                for i in 0..5 {
+                    let mut b = [0u8];
+                    s.read_exact(&mut b).unwrap();
+                    n |= ((b[0] & 0x7F) as usize) << (7 * i);
+                    if b[0] & 0x80 == 0 {
+                        break;
+                    }
+                }
+                let mut corpo = vec![0u8; n];
+                s.read_exact(&mut corpo).unwrap();
+                corpo
+            };
+            let handshake = quadro();
+            let mut r = Reader::new(&handshake);
+            assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (0x00, 47), "handshake do protocolo 47");
+            let inicio = quadro();
+            let mut r = Reader::new(&inicio);
+            assert_eq!((r.varint().unwrap(), r.string().unwrap()), (0x00, nick.to_string()), "Login Start com o nick");
+            let mut f = Vec::new();
+            f.put_varint(resposta.len() as i32);
+            f.extend_from_slice(&resposta);
+            s.write_all(&f).unwrap();
+        });
+        (addr, t)
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn login_devolve_o_uuid_do_login_success() {
+        let mut ok = Vec::new();
+        ok.put_varint(0x02);
+        ok.put_string("069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        ok.put_string("Steve");
+        let (addr, srv) = servidor_de_login("Steve", ok);
+        let rt = rt();
+        let (_conn, uuid) = rt.block_on(login(&addr, "Steve", None, &|_| {})).unwrap();
+        srv.join().unwrap();
+        assert_eq!(uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        // O UUID com hífens do S02 é o mesmo da entrada do tab (S38), que vem em dois longs.
+        assert_eq!(entity_net::Uuid::parse(&uuid), Some(entity_net::Uuid(0x069a79f4_44e9_4726_a5be_fca90e38aaf5)));
+        assert_eq!(entity_net::Uuid::parse("069a79f444e94726a5befca90e38aaf5"), entity_net::Uuid::parse(&uuid), "sem hífens");
+        assert_eq!(entity_net::Uuid::parse("069a79f4-44e9"), None, "curto demais");
+        assert_eq!(entity_net::Uuid::parse("z69a79f444e94726a5befca90e38aaf5"), None, "não hexadecimal");
+    }
+
+    #[test]
+    fn login_recusado_vira_erro_com_o_motivo() {
+        let mut fora = Vec::new();
+        fora.put_varint(0x00);
+        fora.put_string(r#"{"text":"Servidor cheio"}"#);
+        let (addr, srv) = servidor_de_login("Steve", fora);
+        let rt = rt();
+        let e = rt.block_on(login(&addr, "Steve", None, &|_| {})).err().expect("login recusado");
+        srv.join().unwrap();
+        assert!(e.to_string().contains("Servidor cheio"), "{e}");
+    }
+}
