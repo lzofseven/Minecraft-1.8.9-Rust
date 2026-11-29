@@ -265,14 +265,27 @@ fn fs_ui(i: UiOut) -> @location(0) vec4<f32> {
     return c;
 }
 
+struct OverlayOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
 @vertex
-fn vs_overlay(@location(0) pos: vec2<f32>) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(pos, 0.0, 1.0);
+fn vs_overlay(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> OverlayOut {
+    var o: OverlayOut;
+    o.clip = vec4<f32>(pos, 0.0, 1.0);
+    o.uv = uv;
+    return o;
 }
 
+// Mira do `gui/icons` (`GuiIngame`): `enableAlpha` (GL_GREATER 0,1) e a cor da textura, que o blend inverte.
 @fragment
-fn fs_overlay() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+fn fs_overlay(i: OverlayOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv);
+    if (c.a <= 0.1) {
+        discard;
+    }
+    return vec4<f32>(c.rgb, 1.0);
 }
 "#;
 
@@ -639,6 +652,8 @@ pub struct Renderer {
     custom: HashMap<u32, CustomTex>,
     next_custom: u32,
     crosshair: wgpu::Buffer,
+    /// Tamanho da tela e escala da GUI com que o `crosshair` foi gravado.
+    crosshair_for: (u32, u32, u32),
     shader: wgpu::ShaderModule,
     sky_layout: wgpu::PipelineLayout,
     sky_pipes: HashMap<SkyKey, wgpu::RenderPipeline>,
@@ -687,15 +702,29 @@ fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
         .create_view(&Default::default())
 }
 
-fn crosshair_vertices(w: u32, h: u32) -> [[f32; 2]; 12] {
-    let (sx, sy) = (2.0 / w.max(1) as f32, 2.0 / h.max(1) as f32);
-    let rect = |hw: f32, hh: f32| {
-        let (x, y) = (hw * sx, hh * sy);
-        [[-x, -y], [x, -y], [x, y], [-x, -y], [x, y], [-x, y]]
+/// Lado da mira em pixels de GUI e o deslocamento até o centro (`drawTexturedModalRect(i / 2 - 7, j / 2 - 7, 0, 0, 16, 16)`).
+const CROSSHAIR_SIZE: u32 = 16;
+const CROSSHAIR_HALF: i32 = 7;
+
+/// Mira de `GuiIngame.renderGameOverlay`: o quadro 16x16 do canto (0, 0) do `gui/icons` em
+/// `(i / 2 - 7, j / 2 - 7)` pixels de GUI, com `i`, `j` do `ScaledResolution` (teto de tela / escala).
+/// Devolve dois triângulos em clip (x, y) com a UV no atlas da GUI (`ui::ICONS`).
+fn crosshair_vertices(w: u32, h: u32, scale: f32) -> [[f32; 4]; 6] {
+    let s = scale.max(1.0);
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let (gw, gh) = ((w / s).ceil() as i32, (h / s).ceil() as i32);
+    let (x0, y0) = ((gw / 2 - CROSSHAIR_HALF) as f32 * s, (gh / 2 - CROSSHAIR_HALF) as f32 * s);
+    let side = CROSSHAIR_SIZE as f32 * s;
+    let clip = |x: f32, y: f32| [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0];
+    let (ou, ov) = crate::ui::ICONS;
+    let (u0, v0) = (ou as f32 / UI_SIZE as f32, ov as f32 / UI_H as f32);
+    let (u1, v1) = ((ou + CROSSHAIR_SIZE) as f32 / UI_SIZE as f32, (ov + CROSSHAIR_SIZE) as f32 / UI_H as f32);
+    let v = |x: f32, y: f32, u: f32, t: f32| {
+        let [cx, cy] = clip(x, y);
+        [cx, cy, u, t]
     };
-    let a = rect(9.0, 1.0);
-    let b = rect(1.0, 9.0);
-    [a[0], a[1], a[2], a[3], a[4], a[5], b[0], b[1], b[2], b[3], b[4], b[5]]
+    let (a, b, c, d) = (v(x0, y0, u0, v0), v(x0 + side, y0, u1, v0), v(x0 + side, y0 + side, u1, v1), v(x0, y0 + side, u0, v1));
+    [a, b, c, a, c, d]
 }
 
 /// Planos do frustum (clip z de 0 a w).
@@ -995,7 +1024,7 @@ impl Renderer {
         };
         let ui_vignette = pipeline_for(ui_format, "vs_ui", "fs_vignette", &[ui_layout], Some(multiply), None);
 
-        // Mira que inverte a cor do fundo.
+        // Mira de `GuiIngame`: `tryBlendFuncSeparate(775, 769, 1, 0)`, cor = (1 - fundo) x textura + fundo x (1 - textura).
         let invert = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDst,
             dst_factor: wgpu::BlendFactor::OneMinusSrc,
@@ -1004,15 +1033,16 @@ impl Renderer {
         let overlay = pipeline(
             "vs_overlay",
             "fs_overlay",
-            &[wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }],
+            &[wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2] }],
             Some(wgpu::BlendState { color: invert, alpha: wgpu::BlendComponent::OVER }),
             depth_state(false, always),
         );
         let crosshair = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mira"),
-            contents: bytemuck::cast_slice(&crosshair_vertices(config.width, config.height)),
+            contents: bytemuck::cast_slice(&crosshair_vertices(config.width, config.height, 1.0)),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
+        let crosshair_for = (config.width, config.height, 1.0f32.to_bits());
 
         let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("repeat"),
@@ -1111,6 +1141,7 @@ impl Renderer {
             custom: HashMap::new(),
             next_custom: 1,
             crosshair,
+            crosshair_for,
             sections: HashMap::new(),
             far_tiles: HashMap::new(),
             far_blocks,
@@ -1157,7 +1188,15 @@ impl Renderer {
             None => self.surface.configure(&self.device, &self.config),
         }
         self.depth = create_depth(&self.device, w, h);
-        self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(w, h)));
+    }
+
+    /// Regrava a mira só quando a tela ou a escala da GUI mudam.
+    fn sync_crosshair(&mut self, scale: f32) {
+        let key = (self.config.width, self.config.height, scale.to_bits());
+        if key != self.crosshair_for {
+            self.crosshair_for = key;
+            self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(key.0, key.1, scale)));
+        }
     }
 
     /// Regrava um tile do atlas de blocos (todos os mipmaps), como `TextureUtil.uploadTextureMipmap`
@@ -1551,6 +1590,9 @@ impl Renderer {
 
     /// Desenha um quadro. Só devolve erro quando não dá para continuar.
     pub fn render(&mut self, f: &Frame) -> Result<(), String> {
+        if f.crosshair {
+            self.sync_crosshair(f.gui_scale);
+        }
         let cam = f.cam;
         let aspect = self.config.width as f32 / self.config.height as f32;
         let vp = match f.far {
@@ -1880,11 +1922,10 @@ impl Renderer {
             }
 
             if f.crosshair && f.hand.is_none() {
-                // O pipeline da mira pede o grupo 0 mesmo sem textura: nada garante que outro desenho o pôs.
-                pass.set_bind_group(0, &self.blocks_bg, &[]);
+                pass.set_bind_group(0, &self.ui_bg, &[]);
                 pass.set_pipeline(&self.overlay);
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
-                pass.draw(0..12, 0..1);
+                pass.draw(0..6, 0..1);
             }
 
         }
@@ -1925,11 +1966,10 @@ impl Renderer {
             }
             // A mira é da GUI: vem depois da mão.
             if f.crosshair {
-                // Sem nada da mão desenhado (pedaços ainda carregando) o grupo 0 não foi posto neste passe.
-                pass.set_bind_group(0, &self.blocks_hand_bg, &[]);
+                pass.set_bind_group(0, &self.ui_bg, &[]);
                 pass.set_pipeline(&self.overlay);
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
-                pass.draw(0..12, 0..1);
+                pass.draw(0..6, 0..1);
             }
         }
         if ui_count > 0 {
@@ -2095,5 +2135,36 @@ mod tests {
         // CUTOUT: sem mipmap, mesmo limiar.
         assert!(corpo("fs_cutout_block_nomip").contains("textureSampleLevel") && corpo("fs_cutout_block_nomip").contains("c.a <= 0.5"));
         assert!(corpo("fs_cutout").contains("c.a < 0.1"));
+    }
+
+    /// Clip (x, y) de volta para pixels de tela.
+    fn px(v: [f32; 4], w: f32, h: f32) -> (f32, f32) {
+        ((v[0] + 1.0) / 2.0 * w, (1.0 - v[1]) / 2.0 * h)
+    }
+
+    #[test]
+    fn mira_no_centro_da_gui_como_o_guiingame() {
+        // 1280x720 na escala 2: tela de GUI 640x360, mira em (313, 173) com 16 px -> (626, 346) a (658, 378).
+        let q = super::crosshair_vertices(1280, 720, 2.0);
+        let (x0, y0) = px(q[0], 1280.0, 720.0);
+        let (x1, y1) = px(q[2], 1280.0, 720.0);
+        assert!((x0 - 626.0).abs() < 1e-3 && (y0 - 346.0).abs() < 1e-3, "{x0} {y0}");
+        assert!((x1 - 658.0).abs() < 1e-3 && (y1 - 378.0).abs() < 1e-3, "{x1} {y1}");
+        // Tela ímpar na escala 3 (1001x701 -> GUI 334x234 pelo teto): (160, 110) x 3.
+        let q = super::crosshair_vertices(1001, 701, 3.0);
+        let (x0, y0) = px(q[0], 1001.0, 701.0);
+        assert!((x0 - 480.0).abs() < 1e-2 && (y0 - 330.0).abs() < 1e-2, "{x0} {y0}");
+    }
+
+    #[test]
+    fn mira_le_o_canto_16x16_do_icons() {
+        let q = super::crosshair_vertices(854, 480, 1.0);
+        let (ou, ov) = crate::ui::ICONS;
+        let (us, vs) = (crate::ui::UI_SIZE as f32, crate::ui::UI_H as f32);
+        assert_eq!((q[0][2], q[0][3]), (ou as f32 / us, ov as f32 / vs));
+        assert_eq!((q[2][2], q[2][3]), ((ou + 16) as f32 / us, (ov + 16) as f32 / vs));
+        // Dois triângulos que cobrem o quadro: a, b, c e a, c, d.
+        assert_eq!(q[0], q[3]);
+        assert_eq!(q[2], q[4]);
     }
 }
