@@ -33,6 +33,27 @@ impl Nbt {
             _ => None,
         }
     }
+
+    /// Valor de um número de qualquer tipo (`NBTBase.NBTPrimitive`, o `hasKey(chave, 99)`). `getByte`/`getShort`/
+    /// `getInteger` truncam este valor; os de ponto flutuante passam antes por `MathHelper.floor_float`/`floor_double`,
+    /// que devolvem `int` (o `(int)` do Java satura, e abaixo do mínimo o `- 1` dá a volta).
+    pub fn number(&self) -> Option<i64> {
+        match *self {
+            Nbt::Byte(v) => Some(v as i64),
+            Nbt::Short(v) => Some(v as i64),
+            Nbt::Int(v) => Some(v as i64),
+            Nbt::Long(v) => Some(v),
+            Nbt::Float(v) => {
+                let i = v as i32;
+                Some(if v < i as f32 { i.wrapping_sub(1) } else { i } as i64)
+            }
+            Nbt::Double(v) => {
+                let i = v as i32;
+                Some(if v < i as f64 { i.wrapping_sub(1) } else { i } as i64)
+            }
+            _ => None,
+        }
+    }
 }
 
 fn nbt_string(r: &mut Reader) -> Result<String> {
@@ -234,9 +255,15 @@ impl Slot {
         list.iter().find(|e| num(e.get("id")) == Some(id)).and_then(|e| num(e.get("lvl"))).unwrap_or(0)
     }
 
-    /// Item encantado (brilho).
+    /// `ItemStack.isItemEnchanted`: tem a lista "ench", mesmo vazia (`hasKey("ench", 9)`). Servidores usam a lista
+    /// vazia para dar brilho a um item sem encantamento.
     pub fn enchanted(&self) -> bool {
-        matches!(self.nbt.as_ref().and_then(|n| n.get("ench")), Some(Nbt::List(v)) if !v.is_empty())
+        matches!(self.nbt.as_ref().and_then(|n| n.get("ench")), Some(Nbt::List(_)))
+    }
+
+    /// `HideFlags` do NBT (0 sem ele): bit 1 esconde os encantamentos, 2 os atributos, 32 o `addInformation`.
+    pub fn hide_flags(&self) -> i32 {
+        self.nbt.as_ref().and_then(|n| n.get("HideFlags")).and_then(Nbt::number).unwrap_or(0) as i32
     }
 }
 
@@ -361,5 +388,33 @@ mod tests {
     fn empty_slot() {
         let mut r = Reader::new(&[0xFF, 0xFF]);
         assert!(r.slot().unwrap().is_none());
+    }
+
+    fn com_tag(tag: HashMap<String, Nbt>) -> Slot {
+        Slot { id: 276, count: 1, damage: 0, nbt: Some(Nbt::Compound(tag)), raw_nbt: Vec::new() }
+    }
+
+    #[test]
+    fn encantado_como_o_java_e_hide_flags() {
+        // hasKey("ench", 9): a lista vazia também conta (servidores usam para dar brilho sem encantamento).
+        assert!(com_tag(HashMap::from([("ench".to_string(), Nbt::List(Vec::new()))])).enchanted());
+        assert!(!com_tag(HashMap::from([("ench".to_string(), Nbt::Int(1))])).enchanted(), "ench que não é lista");
+        assert!(!com_tag(HashMap::new()).enchanted());
+        assert_eq!(com_tag(HashMap::from([("HideFlags".to_string(), Nbt::Byte(63))])).hide_flags(), 63);
+        assert_eq!(com_tag(HashMap::from([("HideFlags".to_string(), Nbt::String("63".into()))])).hide_flags(), 0, "só número");
+        assert_eq!(com_tag(HashMap::new()).hide_flags(), 0);
+    }
+
+    #[test]
+    fn numero_de_qualquer_tipo_como_o_nbt_primitive() {
+        assert_eq!(Nbt::Byte(-3).number(), Some(-3));
+        assert_eq!(Nbt::Long(1 << 40).number(), Some(1 << 40));
+        assert_eq!(Nbt::Float(-1.5).number(), Some(-2), "floor, como MathHelper.floor_float");
+        assert_eq!(Nbt::Double(2.9).number(), Some(2));
+        // floor_float devolve int: satura, e NaN vira 0, como o (int) do Java.
+        assert_eq!(Nbt::Float(3e9).number(), Some(i32::MAX as i64));
+        assert_eq!(Nbt::Double(f64::NAN).number(), Some(0));
+        assert_eq!(Nbt::Double(-3e9).number(), Some(i32::MAX as i64), "MIN_VALUE - 1 dá a volta, como no Java");
+        assert_eq!(Nbt::String("1".into()).number(), None);
     }
 }
