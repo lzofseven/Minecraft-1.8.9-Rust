@@ -137,19 +137,16 @@ impl Sprite {
             return None;
         }
         let (a, b) = (&self.frames[i], &self.frames[k]);
-        self.blended = a
-            .iter()
-            .zip(b)
-            .map(|(la, lb)| {
-                la.chunks_exact(4)
-                    .zip(lb.chunks_exact(4))
-                    .flat_map(|(p, q)| {
-                        let m = |c: usize| (p[c] as f64 * d0 + q[c] as f64 * (1.0 - d0)) as u8;
-                        [m(0), m(1), m(2), p[3]]
-                    })
-                    .collect()
-            })
-            .collect();
+        // O mesmo buffer a cada tick: só aloca na primeira vez (ou se os quadros mudarem de tamanho).
+        if self.blended.len() != a.len() || self.blended.iter().zip(a).any(|(o, la)| o.len() != la.len()) {
+            self.blended = a.clone();
+        }
+        for ((out, la), lb) in self.blended.iter_mut().zip(a).zip(b) {
+            for ((o, p), q) in out.chunks_exact_mut(4).zip(la.chunks_exact(4)).zip(lb.chunks_exact(4)) {
+                let m = |c: usize| (p[c] as f64 * d0 + q[c] as f64 * (1.0 - d0)) as u8;
+                o.copy_from_slice(&[m(0), m(1), m(2), p[3]]);
+            }
+        }
         Some(&self.blended)
     }
 }
@@ -316,16 +313,14 @@ impl Animations {
         Self { sprites, compass: item(jar, "compass").map(Compass::new), clock: item(jar, "clock").map(Clock::new) }
     }
 
-    /// Um tick do jogo: tiles do atlas que mudam, com todos os mipmaps.
-    pub fn tick_blocks(&mut self) -> Vec<(u16, &[Vec<u8>])> {
-        let mut out = Vec::new();
+    /// Um tick do jogo: chama `muda` para cada tile do atlas que muda, com todos os mipmaps.
+    pub fn tick_blocks(&mut self, mut muda: impl FnMut(u16, &[Vec<u8>])) {
         for s in &mut self.sprites {
             let tile = s.tile;
             if let Some(levels) = s.update() {
-                out.push((tile, levels));
+                muda(tile, levels);
             }
         }
-        out
     }
 }
 

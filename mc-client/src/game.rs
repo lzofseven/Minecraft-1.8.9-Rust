@@ -191,6 +191,8 @@ struct Game {
     visuals: crate::visuals::Visuals,
     /// `WorldClient.getWorldBorder` (S44).
     border: crate::border::WorldBorder,
+    /// `MINE_RS_ROTA` / `MINE_RS_ROTA_POSE` no mundo de teste: trajeto fixo de benchmark (`crate::rota`).
+    rota: Option<crate::rota::Rota>,
     /// `renderViewEntity` vinda do S43 (`None` = o próprio jogador).
     view_entity: Option<i32>,
     /// `PlayerControllerMP.currentBlock`, `currentItemHittingBlock` e `stepSoundTickCounter`.
@@ -394,6 +396,7 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         print_dir: std::env::var_os("MINE_RS_PRINT_DIR").map(std::path::PathBuf::from),
         visuals: crate::visuals::Visuals::load(),
         border: Default::default(),
+        rota: None,
         view_entity: None,
         current_block: (-1, -1, -1),
         break_anims: HashMap::new(),
@@ -622,6 +625,7 @@ impl Game {
         let has = |k: &str| keys.split(',').any(|x| x == k);
         let k = Keys { forward: has("w"), back: has("s"), left: has("a"), right: has("d"), jump: has("space"), sneak: has("shift"), sprint: has("ctrl") };
         self.test = Some(TestOpts { keys: k, swing: env("SWING").is_some(), use_item: env("USE").is_some() });
+        self.rota = crate::rota::Rota::from_env();
     }
 
     fn send(&self, p: Vec<u8>) {
@@ -1142,19 +1146,19 @@ impl Game {
     fn tick_animations(&mut self) {
         // OptiFine ofAnimatedWater/Lava/Fire desligados: a textura fica no primeiro quadro.
         let tile = |n: &str| self.table.textures.iter().position(|t| t == n).map(|i| i as u16);
-        let mut parados = Vec::new();
-        for (on, names) in [(self.visuals.anim_water, ["water_still", "water_flow"]), (self.visuals.anim_lava, ["lava_still", "lava_flow"]), (self.visuals.anim_fire, ["fire_layer_0", "fire_layer_1"])] {
+        let mut parados = [None; 6];
+        for (k, (on, names)) in [(self.visuals.anim_water, ["water_still", "water_flow"]), (self.visuals.anim_lava, ["lava_still", "lava_flow"]), (self.visuals.anim_fire, ["fire_layer_0", "fire_layer_1"])].into_iter().enumerate() {
             if !on {
-                parados.extend(names.iter().filter_map(|n| tile(n)));
+                parados[2 * k] = tile(names[0]);
+                parados[2 * k + 1] = tile(names[1]);
             }
         }
         if let Some(r) = &mut self.renderer {
-            for (tile, levels) in self.anim.tick_blocks() {
-                if parados.contains(&tile) {
-                    continue;
+            self.anim.tick_blocks(|tile, levels| {
+                if !parados.contains(&Some(tile)) {
+                    r.write_atlas_tile(tile, levels);
                 }
-                r.write_atlas_tile(tile, levels);
-            }
+            });
         }
         // Math.random() só é usado fora da superfície (nether e end).
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.5, |d| (d.subsec_nanos() % 1_000_000) as f64 / 1_000_000.0);
@@ -1418,6 +1422,7 @@ impl Game {
         }
         self.player.world_border = Some(self.border.bounds());
         let out = self.player.tick(&self.world, &self.table, &keys);
+        self.tick_rota();
         let p = &mut self.player;
         crate::physics::chase(&mut p.prev_chasing, &mut p.chasing, p.pos);
         // World.updateEntities: as outras entidades andam depois do jogador (e depois da mira e dos cliques do
@@ -1748,6 +1753,21 @@ impl Game {
                     self.player.yaw,
                     self.player.pitch
                 );
+                // MINE_RS_STATS_GPU=1: tempo de GPU por etapa nos últimos 5 s (sem mexer numa medição da rota). Fica de
+                // fora por padrão: os timestamps dentro dos passes custam caro na Intel e mudariam o FPS medido aqui.
+                let gpu_on = std::env::var_os("MINE_RS_STATS_GPU").is_some();
+                if let (true, Some(r), None) = (gpu_on, &mut self.renderer, &self.rota) {
+                    if let Some(g) = r.gpu_resumo().filter(|g| !g.quadros.is_empty()) {
+                        let t = crate::rota::resumo(&g.quadros);
+                        let mut linha = format!("[gpu] {:.2} ms/quadro (p99 {:.2}, pior {:.2}):", t.media, t.p99, t.pior);
+                        for (n, ms) in g.etapas.iter().filter(|e| e.1 >= 0.005) {
+                            linha += &format!(" {n} {ms:.2}");
+                        }
+                        println!("{linha}");
+                    }
+                    r.medir_gpu(false);
+                    r.medir_gpu(true);
+                }
                 // Jogadores vistos pelo cliente (testes de nametag e de rastreio).
                 for e in self.entities.list.values() {
                     if let crate::entities::Kind::Player { name, .. } = &e.kind {
@@ -1783,6 +1803,14 @@ impl Game {
     }
 
     fn frame(&mut self, el: &ActiveEventLoop) {
+        if let Some(r) = &mut self.rota {
+            r.quadro();
+            if r.terminou() {
+                self.fim_da_rota();
+                el.exit();
+                return;
+            }
+        }
         let t_quadro = Instant::now();
         self.ceu_de_teste();
         if let Some((_, _, frames)) = &mut self.stats {
@@ -2103,7 +2131,7 @@ impl Game {
         });
         self.prof.add(8, t);
         let far = self.far_frame();
-        let frame = Frame { far: far.as_ref(), cam: &cam, hand: hand.as_ref(), sky: &sky, sky_draws: &atm.sky_draws, weather_draws: &atm.weather_draws, late_draws: &atm.late_draws, models: &models, additive: &self.entities.additive, overlay: &self.entities.overlay, front: front.clone(), particles: &particles, ui: &self.ui, gui_scale, crosshair, gui_models: gui_models.as_ref(), visible: visible.as_ref() };
+        let frame = Frame { far: far.as_ref(), cam: &cam, hand: hand.as_ref(), sky: &sky, sky_draws: atm.sky_draws.as_slice(), weather_draws: atm.weather_draws.as_slice(), late_draws: atm.late_draws.as_slice(), models: &models, additive: &self.entities.additive, overlay: &self.entities.overlay, front: front.clone(), particles: &particles, ui: &self.ui, gui_scale, crosshair, gui_models: gui_models.as_ref(), visible: visible.as_ref() };
         let t = Instant::now();
         // MINE_RS_PRINT_DIR (testes no modo fora da tela): o arquivo "pedido" com um nome vira <nome>.png lido da GPU.
         if let (Some(dir), Some(r)) = (&self.print_dir, &mut self.renderer) {
@@ -2119,6 +2147,8 @@ impl Game {
                 return;
             }
         }
+        // As listas do céu voltam para a atmosfera: o próximo quadro reaproveita a memória delas.
+        self.atmos.reciclar(atm.sky_draws, atm.weather_draws, atm.late_draws);
         // render = só o trabalho da CPU; o tempo parado esperando a GPU vai para espera_gpu.
         let espera = self.renderer.as_ref().map_or(0, |r| r.espera_gpu.as_micros());
         self.prof.add(9, t);
@@ -3743,6 +3773,52 @@ impl Game {
         self.pack_gen = self.pack_gen.wrapping_add(1);
         if self.server_pack.take().is_some() {
             self.reload_resources();
+        }
+    }
+
+    /// Um tick da rota de benchmark: a câmera vai para a pose do trajeto (sem física) e a medição liga no começo.
+    fn tick_rota(&mut self) {
+        let pronto = self.world.dirty.is_empty() && self.mesh_in_flight == 0;
+        let Some(r) = &mut self.rota else { return };
+        let (pos, yaw, pitch, ev) = r.tick(pronto);
+        let p = &mut self.player;
+        // Longe da posição anterior (começo, pose fixa): sem interpolar do lugar antigo.
+        let pulo = (p.pos - pos).length() > 4.0;
+        p.set_position(pos);
+        p.vel = DVec3::ZERO;
+        (p.yaw, p.pitch) = (yaw, pitch);
+        if pulo {
+            p.teleport(pos, yaw, pitch);
+        }
+        if ev == crate::rota::Evento::Comecou {
+            if let Some(rr) = &mut self.renderer {
+                rr.medir_gpu(false);
+                rr.medir_gpu(true);
+            }
+            println!("[rota] mundo {}; voando", if pronto { "pronto" } else { "incompleto" });
+        }
+    }
+
+    /// Fim da rota: grava o relatório (JSON) e imprime o resumo.
+    fn fim_da_rota(&mut self) {
+        let Some(r) = &self.rota else { return };
+        let gpu = self.renderer.as_ref().and_then(|rr| rr.gpu_resumo());
+        let adaptador = self.renderer.as_ref().map_or(String::new(), |rr| rr.adapter_name.clone());
+        let s = &self.menu.settings;
+        let opcoes = serde_json::json!({
+            "distancia": s.render_distance,
+            "fps_max": s.max_fps,
+            "graficos_fancy": s.fancy_graphics,
+            "mipmap": s.mipmap_levels,
+            "lod": self.far.active(),
+            "fora_da_tela": std::env::var_os("MINE_RS_FORA_DA_TELA").is_some(),
+        });
+        let (json, linha) = r.relatorio(gpu.as_ref(), &adaptador, opcoes);
+        println!("{linha}");
+        if let Some(path) = &r.saida {
+            if let Err(e) = std::fs::write(path, json) {
+                eprintln!("rota: não gravou {}: {e}", path.display());
+            }
         }
     }
 

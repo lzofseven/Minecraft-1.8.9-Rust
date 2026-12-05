@@ -670,6 +670,97 @@ pub struct Renderer {
     /// Seções com malha desenhadas no último quadro (o `C:` do F3).
     pub drawn_sections: std::cell::Cell<usize>,
     present_modes: Vec<wgpu::PresentMode>,
+    /// Tempo de GPU por etapa (`crate::gpu_tempo`); `None` sem timestamps dentro dos passes (GL).
+    gpu: Option<crate::gpu_tempo::GpuTempo>,
+    /// Texturas animadas que mudaram desde o último quadro, enviadas juntas no começo do próximo.
+    anim: AnimUpload,
+}
+
+/// Uma região de `AnimUpload::dados` copiada para um nível do atlas de blocos.
+struct AnimCopia {
+    offset: u64,
+    /// Bytes por linha no buffer (múltiplo de `COPY_BYTES_PER_ROW_ALIGNMENT`).
+    row: u32,
+    level: u32,
+    x: u32,
+    y: u32,
+    size: u32,
+}
+
+/// `TextureUtil.uploadTextureMipmap` das texturas animadas, em lote: os níveis de todos os tiles que mudaram vão
+/// para um buffer só e viram cópias no começo do quadro. Um `write_texture` por nível criava um buffer de envio
+/// para cada um (~130 por tick com um pacote 32x e mipmaps).
+#[derive(Default)]
+struct AnimUpload {
+    buf: Option<wgpu::Buffer>,
+    dados: Vec<u8>,
+    /// (tile, primeira cópia dele em `copias`).
+    tiles: Vec<(u16, usize)>,
+    copias: Vec<AnimCopia>,
+}
+
+impl AnimUpload {
+    /// Guarda os níveis de `tile`. O mesmo tile duas vezes antes do quadro (dois ticks) fica só com a última imagem.
+    /// Níveis que o atlas não tem (`levels_atlas`) ou com tamanho errado são ignorados.
+    fn gravar(&mut self, tile: u16, levels: &[Vec<u8>], atlas_tile: u32, levels_atlas: u32) {
+        if levels.is_empty() {
+            return;
+        }
+        let first = match self.tiles.iter().find(|t| t.0 == tile) {
+            Some(&(_, first)) => first,
+            None => {
+                let first = self.copias.len();
+                self.tiles.push((tile, first));
+                for level in 0..(levels.len() as u32).min(levels_atlas) {
+                    let (x, y, size) = crate::anim::tile_rect(tile, level, atlas_tile);
+                    let row = (4 * size).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                    let offset = self.dados.len() as u64;
+                    self.dados.resize(self.dados.len() + (row * size) as usize, 0);
+                    self.copias.push(AnimCopia { offset, row, level, x, y, size });
+                }
+                first
+            }
+        };
+        let end = self.tiles.iter().find(|t| t.1 > first).map_or(self.copias.len(), |t| t.1);
+        for (c, rgba) in self.copias[first..end].iter().zip(levels) {
+            let line = (4 * c.size) as usize;
+            if rgba.len() < line * c.size as usize {
+                continue;
+            }
+            for (r, src) in rgba.chunks_exact(line).take(c.size as usize).enumerate() {
+                let at = c.offset as usize + r * c.row as usize;
+                self.dados[at..at + line].copy_from_slice(src);
+            }
+        }
+    }
+
+    /// Um `write_buffer` e as cópias para o atlas, no começo do encoder do quadro (antes de qualquer desenho).
+    fn enviar(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, atlas: &wgpu::Texture) {
+        if self.copias.is_empty() {
+            return;
+        }
+        let need = self.dados.len() as u64;
+        if self.buf.as_ref().is_none_or(|b| b.size() < need) {
+            self.buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("texturas animadas"),
+                size: need.next_power_of_two(),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buf = self.buf.as_ref().unwrap();
+        queue.write_buffer(buf, 0, &self.dados);
+        for c in &self.copias {
+            enc.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: c.offset, bytes_per_row: Some(c.row), rows_per_image: Some(c.size) } },
+                wgpu::TexelCopyTextureInfo { texture: atlas, mip_level: c.level, origin: wgpu::Origin3d { x: c.x, y: c.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: c.size, height: c.size, depth_or_array_layers: 1 },
+            );
+        }
+        self.dados.clear();
+        self.tiles.clear();
+        self.copias.clear();
+    }
 }
 
 fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
@@ -755,7 +846,7 @@ impl Renderer {
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("mc"),
-                    required_features: adapter.features() & wgpu::Features::MULTI_DRAW_INDIRECT,
+                    required_features: adapter.features() & (wgpu::Features::MULTI_DRAW_INDIRECT | crate::gpu_tempo::FEATURES),
                     // Buffers das seções do tamanho que a GPU aceitar (o padrão é 256 MB).
                     required_limits: wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()) },
                     memory_hints: wgpu::MemoryHints::Performance,
@@ -1053,6 +1144,7 @@ impl Renderer {
         let sec_ib = crate::arena::Pool::new(&device, "secoes_i", 4, wgpu::BufferUsages::INDEX, 3 << 19, device.limits().max_buffer_size);
         let indirect = FrameBuf::new(&device, wgpu::BufferUsages::INDIRECT);
         let multi_draw = device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT);
+        let gpu = crate::gpu_tempo::GpuTempo::new(&device, &queue);
         Ok(Self {
             shader,
             sky_layout,
@@ -1123,6 +1215,8 @@ impl Renderer {
             adapter_info: info.clone(),
             drawn_sections: std::cell::Cell::new(0),
             present_modes: caps.present_modes.clone(),
+            gpu,
+            anim: AnimUpload::default(),
         })
     }
 
@@ -1160,18 +1254,30 @@ impl Renderer {
         self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(w, h)));
     }
 
-    /// Regrava um tile do atlas de blocos (todos os mipmaps), como `TextureUtil.uploadTextureMipmap`
-    /// das texturas animadas.
+    /// Regrava um tile do atlas de blocos (todos os mipmaps), como `TextureUtil.uploadTextureMipmap` das texturas
+    /// animadas. Vai para a GPU no começo do próximo quadro, junto com os outros tiles que mudaram.
     pub fn write_atlas_tile(&mut self, tile: u16, levels: &[Vec<u8>]) {
-        for (level, rgba) in levels.iter().enumerate() {
-            let (x, y, size) = crate::anim::tile_rect(tile, level as u32, self.atlas_tile);
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &self.blocks_tex, mip_level: level as u32, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size), rows_per_image: Some(size) },
-                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-            );
+        self.anim.gravar(tile, levels, self.atlas_tile, self.blocks_tex.mip_level_count());
+    }
+
+    /// A GPU mede o tempo de cada etapa do quadro (timestamps)?
+    pub fn gpu_disponivel(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Liga ou desliga a medição do tempo de GPU. Ligar zera as médias.
+    pub fn medir_gpu(&mut self, ligado: bool) {
+        if let Some(g) = &mut self.gpu {
+            if ligado && !g.ligado {
+                g.zerar();
+            }
+            g.ligado = ligado;
         }
+    }
+
+    /// Médias por etapa e o tempo de GPU de cada quadro desde que a medição foi ligada.
+    pub fn gpu_resumo(&self) -> Option<crate::gpu_tempo::GpuResumo> {
+        self.gpu.as_ref().filter(|g| g.ligado).map(|g| g.resumo())
     }
 
     /// Grava um retângulo RGBA no atlas da GUI (ícones, páginas da fonte). Coordenadas lógicas
@@ -1597,7 +1703,7 @@ impl Renderer {
             .map(|d| (0u8, d))
             .chain(f.weather_draws.iter().map(|d| (1u8, d)))
             .chain(f.late_draws.iter().map(|d| (2u8, d)))
-            .filter(|(_, d)| !d.verts.is_empty())
+            .filter(|(_, d)| d.repeat_prev || !d.verts.is_empty())
             .take(OBJ_SLOTS)
             .collect();
         let mut objs: Vec<ObjUniform> = Vec::with_capacity(all.len());
@@ -1638,16 +1744,21 @@ impl Renderer {
         for k in &keys {
             self.sky_pipeline(*k);
         }
-        // Vértices do céu num lote só; cada desenho guarda o primeiro vértice dele.
+        // Vértices do céu num lote só; cada desenho guarda a faixa dele (a passada repetida usa a do anterior).
         self.sky_lote.clear();
-        let sky_first: Vec<u32> = all
-            .iter()
-            .map(|(_, d)| {
-                let first = self.sky_lote.len() as u32;
-                self.sky_lote.extend_from_slice(&d.verts);
-                first
-            })
-            .collect();
+        let mut sky_range: Vec<(u32, u32)> = Vec::with_capacity(all.len());
+        for (_, d) in &all {
+            let r = match (d.repeat_prev, sky_range.last()) {
+                (true, Some(&prev)) => prev,
+                (true, None) => (0, 0),
+                (false, _) => {
+                    let first = self.sky_lote.len() as u32;
+                    self.sky_lote.extend_from_slice(&d.verts);
+                    (first, d.verts.len() as u32)
+                }
+            };
+            sky_range.push(r);
+        }
         self.sky_vb.upload(&self.device, &self.queue, bytemuck::cast_slice(&self.sky_lote));
 
         let espera = std::time::Instant::now();
@@ -1747,6 +1858,13 @@ impl Renderer {
         self.ui_ib.upload(&self.device, &self.queue, bytemuck::cast_slice(&f.ui.indices));
 
         let mut enc = self.device.create_command_encoder(&Default::default());
+        if let Some(g) = &mut self.gpu {
+            g.comecar(&self.device, &mut enc);
+        }
+        self.anim.enviar(&self.device, &self.queue, &mut enc, &self.blocks_tex);
+        if let Some(g) = &self.gpu {
+            g.marca_enc(&mut enc, "texturas animadas");
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mundo"),
@@ -1794,11 +1912,15 @@ impl Renderer {
                     pass.set_bind_group(0, bg, &[]);
                     pass.set_bind_group(1, &self.obj_bg, &[(n * std::mem::size_of::<ObjUniform>()) as u32]);
                     pass.set_vertex_buffer(0, self.sky_vb.buf.slice(..));
-                    let first = sky_first[n];
-                    pass.draw(first..first + d.verts.len() as u32, 0..1);
+                    let (first, count) = sky_range[n];
+                    pass.draw(first..first + count, 0..1);
                 }
             };
             sky_pass(&mut pass, 0);
+            let gpu = self.gpu.as_ref();
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "ceu");
+            }
 
             pass.set_bind_group(0, &self.blocks_bg, &[]);
             pass.set_pipeline(&self.solid_blocks);
@@ -1811,6 +1933,9 @@ impl Renderer {
                 pass.set_pipeline(&self.far_blocks);
                 terrain(&mut pass, 4);
             }
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "terreno");
+            }
             pass.set_pipeline(&self.cutout);
             for (tex, translucent, g) in &dynamic {
                 if !translucent {
@@ -1821,14 +1946,24 @@ impl Renderer {
                 }
             }
 
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "entidades");
+            }
+
             // Partículas: depois das entidades e antes da água, camada a camada (como o EffectRenderer).
             for d in &f.particles.draws {
                 if let Some(bg) = self.bind_group(d.tex) {
                     self.particles.draw(&mut pass, d, bg);
                 }
             }
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "particulas");
+            }
 
             sky_pass(&mut pass, 1);
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "chuva");
+            }
 
             // Translúcidos de trás para a frente: a água de longe primeiro.
             if far_water.1 > 0 {
@@ -1839,6 +1974,9 @@ impl Renderer {
             pass.set_pipeline(&self.translucent_blocks);
             pass.set_bind_group(0, &self.blocks_bg, &[]);
             terrain(&mut pass, 3);
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "agua e vidro");
+            }
             for (tex, translucent, g) in &dynamic {
                 if *translucent {
                     // Camadas aditivas: o bit `ADDITIVE` (1 << 30) no id da textura personalizada.
@@ -1854,6 +1992,9 @@ impl Renderer {
                 }
             }
 
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "entidades translucidas");
+            }
             sky_pass(&mut pass, 2);
 
             for (list, pipe) in [(&glow, &self.additive_alpha), (&overlay, &self.label_nodepth)] {
@@ -1886,7 +2027,9 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
                 pass.draw(0..12, 0..1);
             }
-
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "nomes e brilho");
+            }
         }
         if let Some((geoms, overlays)) = &hand {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1930,6 +2073,10 @@ impl Renderer {
                 pass.set_pipeline(&self.overlay);
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
                 pass.draw(0..12, 0..1);
+            }
+            drop(pass);
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "mao");
             }
         }
         if ui_count > 0 {
@@ -2018,6 +2165,12 @@ impl Renderer {
                 }
                 None => gui_pass(&mut enc, 0..ui_count),
             }
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "gui");
+            }
+        }
+        if let Some(g) = &mut self.gpu {
+            g.fechar(&mut enc);
         }
         let print = match (&self.offscreen, self.pedido_print.take()) {
             (Some(tex), Some(path)) => {
@@ -2039,6 +2192,9 @@ impl Renderer {
             _ => None,
         };
         let idx = self.queue.submit([enc.finish()]);
+        if let Some(g) = &mut self.gpu {
+            g.apos_envio();
+        }
         if let Some((buf, path, w, h, row)) = print {
             buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             let _ = self.device.poll(wgpu::Maintain::Wait);
