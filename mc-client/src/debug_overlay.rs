@@ -1,7 +1,8 @@
 //! Tela F3 (porte de `GuiOverlayDebug`, `Minecraft.debug` e `FrameTimer`).
 //!
 //! Os textos são os literais do Java (a tela não é traduzida). Onde o Java mostra a JVM e o OpenGL,
-//! aqui vão os equivalentes do processo e do wgpu: memória do `/proc`, adaptador e driver.
+//! aqui vão os equivalentes do processo e do wgpu: memória do `/proc` (no Windows, da API do sistema),
+//! adaptador e driver.
 
 use mc_render::ui::UiBatch;
 
@@ -147,6 +148,7 @@ pub fn left(d: &DebugInfo) -> Vec<String> {
 }
 
 /// Memória do processo e total da máquina em bytes (`VmRSS`, `VmHWM`, `MemTotal`).
+#[cfg(not(windows))]
 pub fn memory() -> (u64, u64, u64) {
     let field = |text: &str, key: &str| -> u64 {
         text.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 1024
@@ -156,14 +158,106 @@ pub fn memory() -> (u64, u64, u64) {
     (field(&status, "VmRSS:"), field(&status, "VmHWM:"), field(&info, "MemTotal:").max(1))
 }
 
+/// No Windows não há `/proc` (a leitura dava 0 MB): o conjunto de trabalho é o `VmRSS`, o pico dele o
+/// `VmHWM`, e a memória física o `MemTotal`.
+#[cfg(windows)]
+pub fn memory() -> (u64, u64, u64) {
+    win::memory()
+}
+
 /// `OpenGlHelper.getCpu`: "Nx nome" com os espaços juntados.
 fn cpu() -> String {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let name = std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .and_then(|t| t.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()))
-        .unwrap_or_else(|| "<unknown>".to_string());
+    let name = cpu_name().unwrap_or_else(|| "<unknown>".to_string());
     format!("{n}x {name}").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(not(windows))]
+fn cpu_name() -> Option<String> {
+    let t = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    t.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
+}
+
+/// O nome que o Windows mostra (o mesmo do `/proc/cpuinfo`), do registro.
+#[cfg(windows)]
+fn cpu_name() -> Option<String> {
+    win::cpu_name()
+}
+
+#[cfg(windows)]
+mod win {
+    use std::ffi::c_void;
+
+    /// `PROCESS_MEMORY_COUNTERS`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    /// `MEMORYSTATUSEX`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+    }
+
+    pub fn memory() -> (u64, u64, u64) {
+        let mut pmc = ProcessMemoryCounters { cb: std::mem::size_of::<ProcessMemoryCounters>() as u32, ..Default::default() };
+        let (used, peak) = if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) } != 0 {
+            (pmc.working_set_size as u64, pmc.peak_working_set_size as u64)
+        } else {
+            (0, 0)
+        };
+        let mut ms = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, ..Default::default() };
+        let total = if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 { ms.total_phys } else { 0 };
+        (used, peak, total.max(1))
+    }
+
+    pub fn cpu_name() -> Option<String> {
+        // HKEY_LOCAL_MACHINE é ((LONG) 0x80000002) estendido para o tamanho de um ponteiro.
+        const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+        const RRF_RT_REG_SZ: u32 = 0x2;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let key = wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+        let value = wide("ProcessorNameString");
+        let mut buf = [0u16; 256];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        if r != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]).trim().to_string()).filter(|s| !s.is_empty())
+    }
 }
 
 /// Propriedades do estado mirado: as de `getStateFromMeta` com os valores do `getActualState`

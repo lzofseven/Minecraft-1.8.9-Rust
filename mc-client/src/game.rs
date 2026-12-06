@@ -648,22 +648,29 @@ impl Game {
         if on && !w.has_focus() {
             return;
         }
+        let size = w.inner_size();
+        let center = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
         if on {
+            // Mouse.setGrabbed do LWJGL: o cursor preso fica no centro. No Windows o Locked do winit é um
+            // ClipCursor de 1 px onde o cursor estiver; sem centralizar antes, ele fica preso onde a tela fechou.
+            if !self.grabbed {
+                let _ = w.set_cursor_position(center);
+            }
             if w.set_cursor_grab(CursorGrabMode::Locked).is_err() {
                 let _ = w.set_cursor_grab(CursorGrabMode::Confined);
             }
             w.set_cursor_visible(false);
         } else {
+            // Solta antes de mover: com o Locked ainda valendo (Windows), o SetCursorPos fica dentro do
+            // retângulo de 1 px e o cursor reaparece onde estava, não no centro.
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
             // MouseHelper.ungrabMouseCursor (só ao sair do jogo, como setIngameNotInFocus): cursor no centro.
             if self.grabbed {
-                let size = w.inner_size();
-                let center = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
                 let _ = w.set_cursor_position(center);
                 let s = self.gui_scale() as f64;
                 self.inv.mouse = ((center.x / s) as f32, (center.y / s) as f32);
                 self.menu.mouse_move(self.inv.mouse.0, self.inv.mouse.1);
             }
-            let _ = w.set_cursor_grab(CursorGrabMode::None);
             w.set_cursor_visible(true);
             // setIngameNotInFocus -> KeyBinding.unPressAllKeys: nada fica apertado com a tela aberta.
             self.keys.clear();
@@ -2145,7 +2152,7 @@ impl Game {
         if elapsed >= 1.0 {
             let fps = (self.fps_frames as f32 / elapsed).round();
             self.fps = fps as u32;
-            // Título: só os quadros por segundo e a memória do processo (VmRSS).
+            // Título: só os quadros por segundo e a memória do processo (VmRSS; no Windows, o conjunto de trabalho).
             if let Some(w) = &self.window {
                 let ram = crate::debug_overlay::memory().0 / (1024 * 1024);
                 w.set_title(&format!("{fps} FPS · {ram} MB RAM"));
