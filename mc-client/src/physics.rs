@@ -254,6 +254,10 @@ pub struct Player {
     pub fly_speed: f32,
     pub walk_speed: f32,
     pub speed: SpeedAttribute,
+    /// `generic.attackDamage` do jogador no cliente: a base 1,0 do `EntityPlayer.applyEntityAttributes` (os
+    /// modificadores do item na mão só existem no servidor) ou o que o servidor mandar no S20. É o `f` do
+    /// `attackTargetEntityWithCurrentItem`: com `f` e o bônus de encantamento em 0, o golpe não faz nada no cliente.
+    pub attack_damage: f32,
     jump_movement_factor: f32,
     jump_ticks: i32,
     pub fly_toggle_timer: i32,
@@ -346,6 +350,7 @@ impl Default for Player {
             fly_speed: 0.05,
             walk_speed: 0.1,
             speed: SpeedAttribute::default(),
+            attack_damage: 1.0,
             jump_movement_factor: 0.02,
             jump_ticks: 0,
             fly_toggle_timer: 0,

@@ -136,6 +136,28 @@ pub fn parse_max_health(body: &[u8]) -> mc_protocol::Result<Option<(i32, f32)>> 
     Ok(out)
 }
 
+/// 0x20: (entidade, valor final de `generic.attackDamage`) se o pacote o traz. O `handleEntityProperties` troca a base
+/// e os modificadores do atributo no cliente; o valor é o do `RangedAttribute` (0 a 2048).
+pub fn parse_attack_damage(body: &[u8]) -> mc_protocol::Result<Option<(i32, f64)>> {
+    let mut r = Reader::new(body);
+    let entity = r.varint()?;
+    let n = r.i32()?;
+    let mut out = None;
+    for _ in 0..n.clamp(0, 1024) {
+        let key = r.string()?;
+        let base = r.f64()?;
+        let mut mods = Vec::new();
+        for _ in 0..r.varint()?.clamp(0, 1024) {
+            r.bytes(16)?;
+            mods.push((r.f64()?, r.u8()?));
+        }
+        if key == "generic.attackDamage" {
+            out = Some((entity, compute_attribute(base, &mods, 0.0, 2048.0)));
+        }
+    }
+    Ok(out)
+}
+
 /// 0x20 do próprio jogador: (entidade, base, modificadores) de `generic.movementSpeed`, se o pacote o traz.
 #[allow(clippy::type_complexity)]
 pub fn parse_speed(body: &[u8]) -> mc_protocol::Result<Option<(i32, f64, Vec<(u128, f64, u8)>)>> {
@@ -211,6 +233,11 @@ mod tests {
         // Sem vida máxima no pacote.
         assert_eq!(parse_max_health(&s20(7, &[("generic.movementSpeed", 0.1, &[])])).unwrap(), None);
         assert!(parse_max_health(&[7, 0, 0]).is_err());
+        // generic.attackDamage: base zerada pelo servidor (o cliente deixa de frear no golpe) e com modificador.
+        assert_eq!(parse_attack_damage(&s20(7, &[("generic.movementSpeed", 0.1, &[]), ("generic.attackDamage", 0.0, &[])])).unwrap(), Some((7, 0.0)));
+        assert_eq!(parse_attack_damage(&s20(7, &[("generic.attackDamage", 1.0, &[(4.0, 0)])])).unwrap(), Some((7, 5.0)));
+        assert_eq!(parse_attack_damage(&s20(7, &[("generic.attackDamage", 1.0, &[(-3.0, 0)])])).unwrap(), Some((7, 0.0)));
+        assert_eq!(parse_attack_damage(&s20(7, &[("generic.maxHealth", 20.0, &[])])).unwrap(), None);
     }
 
     #[test]

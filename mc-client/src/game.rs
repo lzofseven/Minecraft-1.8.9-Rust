@@ -808,6 +808,13 @@ impl Game {
                         self.player.speed.modifiers = modifiers;
                     }
                 }
+                // handleEntityProperties no próprio jogador: o `generic.attackDamage` que o servidor mandar vale no
+                // `attackTargetEntityWithCurrentItem` do cliente (com 0, o golpe não freia nem desliga a corrida).
+                NetEvent::AttackDamage { entity, value } => {
+                    if Some(entity) == self.entities.own_id {
+                        self.player.attack_damage = value as f32;
+                    }
+                }
                 NetEvent::Hardcore(h) => self.hud.hardcore = h,
                 NetEvent::PotionEffect { entity, effect } => {
                     if Some(entity) == self.entities.own_id {
@@ -2588,6 +2595,11 @@ impl Game {
         let f1 = level(16) as f32 * 1.25 + if undead { level(17) as f32 * 2.5 } else { 0.0 } + if arthropod { level(18) as f32 * 2.5 } else { 0.0 };
         // getKnockbackModifier + 1 correndo.
         let i = level(19) + self.player.sprinting as i32;
+        // `if (f > 0.0F || f1 > 0.0F)`: com o dano de ataque zerado pelo servidor (S20) e sem encantamento de dano, o
+        // Java pula o golpe inteiro no cliente: não freia 0,6, não desliga a corrida e não solta partículas.
+        if !golpe_tem_efeito(self.player.attack_damage, f1) {
+            return;
+        }
         let living = matches!(e.kind, Kind::Player { .. } | Kind::Mob(_));
         let p = &self.player;
         let crit = p.fall_distance > 0.0 && !p.on_ground && !p.on_ladder(&self.world) && !p.in_water && !p.blindness && p.riding.is_none() && living;
@@ -3883,6 +3895,12 @@ fn replaceable_material(id: u16) -> bool {
     matches!(id, 0 | 8..=11 | 31 | 32 | 51 | 78 | 106)
 }
 
+/// `if (f > 0.0F || f1 > 0.0F)` do `attackTargetEntityWithCurrentItem`: `f` é o `generic.attackDamage` do jogador no
+/// cliente e `f1` o bônus de dano dos encantamentos do item contra o alvo.
+fn golpe_tem_efeito(dano_de_ataque: f32, bonus_de_encantamento: f32) -> bool {
+    dano_de_ataque > 0.0 || bonus_de_encantamento > 0.0
+}
+
 /// `Entity.preventEntitySpawning`: vivos, suporte de armadura, barco, carrinho, TNT acesa, bloco caindo e cristal.
 fn prevents_spawning(kind: &crate::entities::Kind) -> bool {
     use crate::entities::Kind;
@@ -4430,6 +4448,16 @@ fn local_pack_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn golpe_sem_dano_de_ataque_nem_encantamento_nao_faz_nada_no_cliente() {
+        // Jogador normal: base 1,0 -> o golpe freia e desliga a corrida.
+        assert!(golpe_tem_efeito(1.0, 0.0));
+        // Servidor zerou o generic.attackDamage (S20): sem Afiação o Java pula o corpo do golpe.
+        assert!(!golpe_tem_efeito(0.0, 0.0));
+        // Com Afiação I (1,25) o golpe volta a valer mesmo com o atributo zerado.
+        assert!(golpe_tem_efeito(0.0, 1.25));
+    }
 
     #[test]
     fn open_inventory_sends_client_status_2() {

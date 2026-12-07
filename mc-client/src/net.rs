@@ -20,6 +20,8 @@ pub enum NetEvent {
     Respawn { dimension: i32, gamemode: u8 },
     /// S20 `generic.movementSpeed`: base e modificadores (uuid, valor, operação) como o servidor mandou.
     SpeedAttribute { entity: i32, base: f64, modifiers: Vec<(u128, f64, u8)> },
+    /// S20 `generic.attackDamage`: o valor final do atributo como o servidor mandou.
+    AttackDamage { entity: i32, value: f64 },
     Chunk(ChunkData),
     Chunks(Vec<ChunkData>),
     BlockChange { x: i32, y: i32, z: i32, state: u16 },
@@ -268,6 +270,9 @@ async fn run(
                 Some(NetEvent::RemoveEffect { entity, id })
             }
             0x20 => {
+                if let Some((entity, value)) = crate::hud_track::parse_attack_damage(&p.body)? {
+                    let _ = ev.send(NetEvent::AttackDamage { entity, value });
+                }
                 if let Some((entity, base, modifiers)) = crate::hud_track::parse_speed(&p.body)? {
                     let _ = ev.send(NetEvent::SpeedAttribute { entity, base, modifiers });
                 }
