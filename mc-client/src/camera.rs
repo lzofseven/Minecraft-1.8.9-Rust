@@ -68,6 +68,9 @@ pub struct View {
     pub hand_fov: f32,
     /// `hurtCameraEffect` + `setupViewBobbing` (a base da mão).
     pub hand_base: Mat4,
+    /// A mesma visão com a origem no olho do jogador em vez do mundo: a do `renderSky`, que o Java desenha com a
+    /// modelview inteira do `setupCameraTransform` (balanço, dano, o recuo e os giros da terceira pessoa).
+    pub sky: Mat4,
 }
 
 impl CameraState {
@@ -166,7 +169,9 @@ impl CameraState {
         } else {
             m *= tr(0.0, 0.0, -0.1);
         }
-        m *= rot(pitch, 1.0, 0.0, 0.0) * rot(yaw + 180.0, 0.0, 1.0, 0.0) * tr(0.0, -eye_h, 0.0);
+        m *= rot(pitch, 1.0, 0.0, 0.0) * rot(yaw + 180.0, 0.0, 1.0, 0.0);
+        let sky = m;
+        m *= tr(0.0, -eye_h, 0.0);
         // O mundo é desenhado em coordenadas absolutas: desloca pelos pés interpolados.
         let view = m * Mat4::from_translation(-feet.as_vec3());
         let cam_pos = view.inverse().transform_point3(Vec3::ZERO).as_dvec3();
@@ -177,7 +182,7 @@ impl CameraState {
             fov = fov * 60.0 / 70.0;
             hand_fov = hand_fov * 60.0 / 70.0;
         }
-        View { view, eye: cam_pos, fov, hand_fov, hand_base: base }
+        View { view, eye: cam_pos, fov, hand_fov, hand_base: base, sky }
     }
 }
 
@@ -267,6 +272,28 @@ mod tests {
         c.cycle();
         let v = c.view(&p, &w, &t, 0.0);
         assert!((v.eye.distance(head) - 4.0).abs() < 1e-3 && v.eye.z > 0.0, "{:?}", v.eye);
+    }
+
+    #[test]
+    fn visao_do_ceu_e_a_do_mundo_com_a_origem_no_olho() {
+        // O céu era desenhado com uma visão própria, montada só com o yaw/pitch do jogador: na terceira pessoa de
+        // frente ele ficava ao contrário e girava com o mouse. Agora um ponto do céu cai no mesmo lugar da tela pela
+        // visão do mundo e pela do céu, nos três modos de câmera e olhando reto para baixo.
+        let mut p = Player::default();
+        p.set_position(DVec3::new(10.0, 100.0, -7.0));
+        p.prev = p.pos;
+        (p.yaw, p.prev_yaw, p.pitch, p.prev_pitch) = (33.0, 33.0, 90.0, 90.0);
+        let (w, t) = (World::new(true), BlockTable::new());
+        let mut c = CameraState { view_bobbing: false, ..Default::default() };
+        for modo in 0..3 {
+            let v = c.view(&p, &w, &t, 0.0);
+            let olho = p.pos + DVec3::new(0.0, 1.62f32 as f64, 0.0);
+            let ponto = Vec3::new(3.0, 100.0, -20.0);
+            let pelo_mundo = v.view.transform_point3(olho.as_vec3() + ponto);
+            let pelo_ceu = v.sky.transform_point3(ponto);
+            assert!(pelo_mundo.abs_diff_eq(pelo_ceu, 1e-3), "modo {modo}: {pelo_mundo:?} e {pelo_ceu:?}");
+            c.cycle();
+        }
     }
 }
 

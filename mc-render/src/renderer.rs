@@ -287,9 +287,19 @@ pub struct Camera {
     pub view_distance: f32,
     /// Matriz de visão completa (balanço, dano, terceira pessoa); `None` = olho + yaw/pitch.
     pub view: Option<Mat4>,
+    /// A visão do céu: a mesma câmera com a origem no olho do jogador (sem a posição no mundo); `None` = só os giros
+    /// do yaw/pitch.
+    pub sky_view: Option<Mat4>,
 }
 
 impl Camera {
+    /// A visão em que o céu, as nuvens e a chuva são desenhados (`renderSky` usa a modelview do mundo). Sem a visão
+    /// completa, os giros do `orientCamera` (pitch em X e yaw + 180 em Y): ao contrário de um `look_to` com o Y
+    /// para cima, não degeneram olhando reto para cima ou para baixo (o céu "pulava" de posição no nadir).
+    pub fn sky_view(&self) -> Mat4 {
+        self.sky_view.unwrap_or_else(|| Mat4::from_rotation_x(self.pitch.to_radians()) * Mat4::from_rotation_y((self.yaw + 180.0).to_radians()))
+    }
+
     pub fn forward(&self) -> Vec3 {
         let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
         Vec3::new(-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos())
@@ -1590,7 +1600,7 @@ impl Renderer {
         }
 
         // Desenhos do céu: um slot de uniforme e um vértice-buffer por desenho.
-        let rot_view = Mat4::look_to_rh(Vec3::ZERO, cam.forward(), Vec3::Y);
+        let rot_view = cam.sky_view();
         let all: Vec<(u8, &SkyDraw)> = f
             .sky_draws
             .iter()
@@ -2078,6 +2088,41 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::SHADER;
+
+    fn camera(yaw: f32, pitch: f32) -> super::Camera {
+        super::Camera { eye: glam::Vec3::ZERO, yaw, pitch, fov_deg: 70.0, view_distance: 128.0, view: None, sky_view: None }
+    }
+
+    #[test]
+    fn visao_do_ceu_e_a_do_olhar_fora_do_nadir() {
+        // Fora dos polos, os giros do orientCamera são o mesmo look_to de antes: o céu de quem olha para a frente
+        // não mudou.
+        for (yaw, pitch) in [(0.0, 0.0), (37.0, 20.0), (-140.0, -65.0), (275.0, 80.0)] {
+            let c = camera(yaw, pitch);
+            let antes = glam::Mat4::look_to_rh(glam::Vec3::ZERO, c.forward(), glam::Vec3::Y);
+            assert!(c.sky_view().abs_diff_eq(antes, 1e-5), "yaw {yaw} pitch {pitch}");
+        }
+    }
+
+    #[test]
+    fn visao_do_ceu_nao_pula_olhando_reto_para_baixo_ou_para_cima() {
+        // O look_to com o Y para cima degenerava no nadir e no zênite (frente paralela ao Y): o céu trocava de
+        // posição conforme o yaw. Agora a matriz é finita e gira junto com o yaw, de grau em grau.
+        for pitch in [90.0f32, -90.0] {
+            let mut anterior = camera(0.0, pitch).sky_view();
+            for yaw in 1..=360 {
+                let m = camera(yaw as f32, pitch).sky_view();
+                assert!(m.is_finite(), "yaw {yaw} pitch {pitch}");
+                // O sol (para cima no mundo) fica na frente ou atrás da câmera, nunca de lado.
+                let cima = m.transform_vector3(glam::Vec3::Y);
+                assert!((cima.z.abs() - 1.0).abs() < 1e-5, "yaw {yaw} pitch {pitch}: {cima:?}");
+                // Um grau de yaw gira o céu um grau (0,0175 rad), sem salto.
+                let leste = (m.transform_vector3(glam::Vec3::X) - anterior.transform_vector3(glam::Vec3::X)).length();
+                assert!((leste - 1.0f32.to_radians()).abs() < 1e-3, "yaw {yaw} pitch {pitch}: {leste}");
+                anterior = m;
+            }
+        }
+    }
 
     /// Corpo de uma função WGSL (do `fn nome(` até a primeira `}`).
     fn corpo(nome: &str) -> &'static str {

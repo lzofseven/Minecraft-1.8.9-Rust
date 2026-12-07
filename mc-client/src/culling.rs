@@ -192,7 +192,7 @@ mod tests {
     }
 
     fn cam(eye: Vec3) -> Camera {
-        Camera { eye, yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 64.0, view: None }
+        Camera { eye, yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 64.0, view: None, sky_view: None }
     }
 
     /// Colunas (0,0) e (2,0) só de ar; (1,0) inteira de pedra. Sem o resto do mundo carregado,

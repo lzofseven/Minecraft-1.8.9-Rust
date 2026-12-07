@@ -2409,7 +2409,7 @@ mod tests {
     #[test]
     fn frustum_culls_like_should_render() {
         // Olha para +Z (yaw 0), campo de 70 graus: à frente aparece, atrás e bem de lado não.
-        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None };
+        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None, sky_view: None };
         let planes = frustum_planes(&cam, (1280, 720)).unwrap();
         let at = |x: f64, z: f64| {
             let mut e = Entity::new(1, Kind::Mob(90), [0, 0, 0], 0.0, 0.0);
@@ -2430,7 +2430,7 @@ mod tests {
     #[test]
     fn should_render_exceptions() {
         // Atrás da câmera: dragão e anzol desenham (ignoreFrustumCheck); o guardião só se o raio até o alvo aparece.
-        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None };
+        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None, sky_view: None };
         let planes = frustum_planes(&cam, (1280, 720)).unwrap();
         let put = |id: i32, kind: Kind, x: f64, z: f64| {
             let mut e = Entity::new(id, kind, [0, 0, 0], 0.0, 0.0);
@@ -2489,7 +2489,7 @@ mod tests {
 
     #[test]
     fn leashed_mob_is_drawn_when_its_holder_is() {
-        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None };
+        let cam = Camera { eye: Vec3::new(0.0, 64.0, 0.0), yaw: 0.0, pitch: 0.0, fov_deg: 70.0, view_distance: 128.0, view: None, sky_view: None };
         let planes = frustum_planes(&cam, (1280, 720)).unwrap();
         // Vaca atrás da câmera: só desenha quando o nó preso a ela (à frente) aparece.
         let mut cow = Entity::new(1, Kind::Mob(92), [0; 3], 0.0, 0.0);

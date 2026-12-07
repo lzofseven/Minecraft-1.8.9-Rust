@@ -1890,6 +1890,7 @@ impl Game {
             fov_deg: view.fov,
             view_distance: self.menu.settings.render_distance.clamp(2, 32) as f32 * 16.0,
             view: Some(view.view),
+            sky_view: Some(view.sky),
         };
         let t = Instant::now();
         let atm = self.atmos.frame(
