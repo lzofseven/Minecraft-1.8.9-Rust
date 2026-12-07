@@ -7,6 +7,7 @@ mod auth;
 mod block_physics;
 mod border;
 mod camera;
+mod captura;
 mod banner;
 mod chat;
 mod chat_gui;

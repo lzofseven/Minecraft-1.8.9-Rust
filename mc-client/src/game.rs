@@ -228,6 +228,8 @@ struct Game {
     tiles: TileEntities,
     keys: HashSet<KeyCode>,
     grabbed: bool,
+    /// Como o mouse fica preso nesta plataforma (centro da janela e botões do dispositivo).
+    captura: crate::captura::Captura,
     shift_held: bool,
     ctrl_held: bool,
     /// `EntityPlayer.isPlayerSleeping` do jogador local (S0A dele liga, animação 2 desliga).
@@ -421,6 +423,7 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         tiles: TileEntities::default(),
         keys: HashSet::new(),
         grabbed: false,
+        captura: crate::captura::Captura::default(),
         shift_held: false,
         ctrl_held: false,
         sleeping: false,
@@ -642,6 +645,51 @@ impl Game {
         }
     }
 
+    /// Um botão do mouse sem tela aberta. `lw` é o código do LWJGL (-100 esquerdo, -99 direito, -98 meio, -97 e -96
+    /// os laterais).
+    fn botao_do_jogo(&mut self, lw: i32, pressed: bool) {
+        use crate::captura::MOUSE_ESQUERDO;
+        // Minecraft.runTick: sem tela, qualquer botão apertado chama o setIngameFocus, e o KeyBinding.onTick
+        // do mesmo clique já foi contado. O esquerdo não ataca (setIngameFocus põe o leftClickCounter em
+        // 10000); o direito coloca o bloco na hora. Antes só o esquerdo capturava e o direito se perdia
+        // (depois de fechar a loja, um baú ou o inventário).
+        if !self.grabbed {
+            if pressed && !self.hud.chat_open {
+                self.set_grab(true);
+                if self.grabbed {
+                    self.captura.capturou_com(lw);
+                }
+            }
+            if !self.grabbed || lw == MOUSE_ESQUERDO {
+                return;
+            }
+        }
+        // KeyBinding.setKeyBindState + onTick: o clique entra na fila (pressTime) e o runTick o processa.
+        if lw == MOUSE_ESQUERDO {
+            self.left_down = pressed;
+            if pressed && self.spawned && !self.hud.chat_open {
+                self.attack_presses += 1;
+            }
+        } else if lw == MOUSE_ESQUERDO + 1 {
+            self.right_down = pressed;
+            if pressed && self.spawned && !self.hud.chat_open {
+                self.use_presses += 1;
+            }
+        } else {
+            // KeyBinding.onTick(botão - 100): os outros botões valem para as teclas ligadas a eles (hotbar).
+            if pressed && self.spawned && !self.hud.chat_open && self.menu.settings.key("key.pickItem") == lw {
+                self.pick_presses += 1;
+            }
+            if pressed && self.spawned {
+                if let Some(n) = (1..=9).position(|i| self.menu.settings.key(&format!("key.hotbar.{i}")) == lw) {
+                    if self.hud.gamemode != 3 {
+                        self.select_slot(n as u8);
+                    }
+                }
+            }
+        }
+    }
+
     fn set_grab(&mut self, on: bool) {
         let Some(w) = &self.window else { return };
         // Minecraft.setIngameFocus: só com a janela ativa (Display.isActive); senão o clique captura depois.
@@ -656,7 +704,8 @@ impl Game {
             if !self.grabbed {
                 let _ = w.set_cursor_position(center);
             }
-            if w.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+            self.captura.travado = w.set_cursor_grab(CursorGrabMode::Locked).is_ok();
+            if !self.captura.travado {
                 let _ = w.set_cursor_grab(CursorGrabMode::Confined);
             }
             w.set_cursor_visible(false);
@@ -679,6 +728,9 @@ impl Game {
             self.attack_presses = 0;
             self.use_presses = 0;
             self.pick_presses = 0;
+        }
+        if self.grabbed != on {
+            self.captura.soltar_botoes();
         }
         self.grabbed = on;
     }
@@ -4031,6 +4083,11 @@ impl ApplicationHandler for Game {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::x11::ActiveEventLoopExtX11;
+            self.captura.x11 = el.is_x11();
+        }
         self.window = Some(window);
     }
 
@@ -4045,6 +4102,16 @@ impl ApplicationHandler for Game {
             WindowEvent::Focused(false) => self.set_grab(false),
             WindowEvent::Occluded(o) => self.occluded = o,
             WindowEvent::CursorMoved { position, .. } => {
+                // Sem trava de verdade (X11) o cursor escondido volta ao centro antes de chegar à borda.
+                if self.grabbed && !self.captura.travado {
+                    if let Some(w) = &self.window {
+                        let size = w.inner_size();
+                        if crate::captura::fora_do_miolo((position.x, position.y), (size.width, size.height)) {
+                            let _ = w.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0));
+                        }
+                    }
+                    return;
+                }
                 let s = self.gui_scale() as f64;
                 self.inv.mouse = ((position.x / s) as f32, (position.y / s) as f32);
                 self.menu.mouse_move(self.inv.mouse.0, self.inv.mouse.1);
@@ -4136,46 +4203,11 @@ impl ApplicationHandler for Game {
                     }
                     return;
                 }
-                // Minecraft.runTick: sem tela, qualquer botão apertado chama o setIngameFocus, e o KeyBinding.onTick
-                // do mesmo clique já foi contado. O esquerdo não ataca (setIngameFocus põe o leftClickCounter em
-                // 10000); o direito coloca o bloco na hora. Antes só o esquerdo capturava e o direito se perdia
-                // (depois de fechar a loja, um baú ou o inventário).
-                if !self.grabbed {
-                    if pressed && !self.hud.chat_open {
-                        self.set_grab(true);
-                    }
-                    if !self.grabbed || button == MouseButton::Left {
-                        return;
-                    }
+                // Com o mouse capturado no X11 o mesmo clique já veio do dispositivo (`device_event`).
+                if self.captura.botoes_do_dispositivo(self.grabbed) {
+                    return;
                 }
-                // KeyBinding.setKeyBindState + onTick: o clique entra na fila (pressTime) e o runTick o processa.
-                match button {
-                    MouseButton::Left => {
-                        self.left_down = pressed;
-                        if pressed && self.spawned && !self.hud.chat_open {
-                            self.attack_presses += 1;
-                        }
-                    }
-                    MouseButton::Right => {
-                        self.right_down = pressed;
-                        if pressed && self.spawned && !self.hud.chat_open {
-                            self.use_presses += 1;
-                        }
-                    }
-                    // KeyBinding.onTick(botão - 100): os outros botões valem para as teclas ligadas a eles (hotbar).
-                    _ => {
-                        if pressed && self.spawned && !self.hud.chat_open && self.menu.settings.key("key.pickItem") == lw {
-                            self.pick_presses += 1;
-                        }
-                        if pressed && self.spawned {
-                            if let Some(n) = (1..=9).position(|i| self.menu.settings.key(&format!("key.hotbar.{i}")) == lw) {
-                                if self.hud.gamemode != 3 {
-                                    self.select_slot(n as u8);
-                                }
-                            }
-                        }
-                    }
-                }
+                self.botao_do_jogo(lw, pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let dy = match delta {
@@ -4328,6 +4360,16 @@ impl ApplicationHandler for Game {
     }
 
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::Button { button, state } = event {
+            // X11 com o mouse capturado: o botão vem do dispositivo e vale no lugar do evento da janela, que some
+            // quando o cursor escondido está em cima de outra janela (`crate::captura`).
+            let apertou = state == ElementState::Pressed;
+            let capturado = self.grabbed;
+            if let Some(lw) = self.captura.botao_cru(button, apertou, capturado) {
+                self.botao_do_jogo(lw, apertou);
+            }
+            return;
+        }
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if self.grabbed {
                 // EntityRenderer.updateCameraAndRender: f = sens*0.6+0.2; f1 = f³*8; setAngles soma *0.15.
