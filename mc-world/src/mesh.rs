@@ -20,6 +20,8 @@ pub(crate) const DIRS: [[i32; 3]; 6] = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0
 const TANGENTS: [[usize; 2]; 6] = [[0, 2], [0, 2], [0, 1], [0, 1], [2, 1], [2, 1]];
 /// Brilho por nível de oclusão (0 = canto fechado).
 const AO: [u8; 4] = [130, 172, 214, 255];
+/// Id do `BlockBarrier`.
+const BARREIRA: u16 = 166;
 /// Blocos de borda copiados em volta da seção (a luz suave olha até 3 de distância).
 pub const BORDER: i32 = 3;
 const PAD: i32 = 16 + 2 * BORDER;
@@ -302,8 +304,12 @@ impl Ctx<'_> {
         c
     }
 
+    /// `Block.getAmbientOcclusionLightValue`: 0,2 nos cubos normais e 1,0 no resto. A barreira é um cubo normal
+    /// (material que bloqueia o movimento, cubo inteiro), mas o `BlockBarrier` devolve 1,0: invisível, ela não pode
+    /// escurecer os cantos dos blocos encostados nela.
     fn ao_value(&self, q: [i32; 3]) -> f32 {
-        if self.t.normal_cube(self.block(q)) {
+        let st = self.block(q);
+        if st >> 4 != BARREIRA && self.t.normal_cube(st) {
             0.2
         } else {
             1.0
@@ -759,6 +765,24 @@ mod model_tests {
         assert!(ao_at(5.0, 5.0) < ao_at(5.0, 6.0), "{} vs {}", ao_at(5.0, 5.0), ao_at(5.0, 6.0));
         // Um vizinho opaco no canto: (0.2 + 1 + 1 + 1) / 4 = 0.8; aberto = 1.0.
         assert_eq!(ao_at(5.0, 5.0), 204);
+        assert_eq!(ao_at(5.0, 6.0), 255);
+    }
+
+    #[test]
+    fn barreira_invisivel_nao_escurece_os_cantos() {
+        // O mesmo canto do teste acima com uma barreira no lugar da pedra: `BlockBarrier.getAmbientOcclusionLightValue`
+        // é 1,0, então o chão encostado nela fica com a luz cheia (antes saía 204, o canto escuro "sem motivo").
+        let Some(t) = table() else { return };
+        let mut p = Padded::new(0xF0);
+        for x in 0..16 {
+            for z in 0..16 {
+                p.blocks[Padded::idx(x, 0, z)] = 1 << 4;
+            }
+        }
+        p.blocks[Padded::idx(5, 1, 4)] = BARREIRA << 4;
+        let m = mesh_section(&p, [0, 0, 0], &t);
+        let ao_at = |x: f32, z: f32| m.opaque.vertices.iter().filter(|v| v.pos == [x, 1.0, z] && v.color[0] == 255).map(|v| v.light[2]).min().unwrap();
+        assert_eq!(ao_at(5.0, 5.0), 255);
         assert_eq!(ao_at(5.0, 6.0), 255);
     }
 }
