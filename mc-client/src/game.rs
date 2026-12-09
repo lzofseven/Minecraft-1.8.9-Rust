@@ -1392,7 +1392,7 @@ impl Game {
         for s in sounds {
             self.sound.play(&s.name, s.volume, s.pitch, s.pos);
         }
-        if std::env::var_os("MINE_RS_DEMO_PARTICULAS").is_some() && self.hud.ticks % 100 == 20 {
+        if crate::test_world::demo_particulas() && self.hud.ticks % 100 == 20 {
             self.demo_particles_burst();
         }
         self.tick_particles();
@@ -1855,7 +1855,7 @@ impl Game {
 
     /// Só para prints do céu sem servidor: MINE_RS_CEU=hora[,chuva[,trovão[,yaw[,pitch[,y]]]]].
     fn ceu_de_teste(&mut self) {
-        let Ok(v) = std::env::var("MINE_RS_CEU") else { return };
+        let Some(v) = crate::test_world::ceu_valor() else { return };
         let n: Vec<f64> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
         let get = |i: usize, d: f64| n.get(i).copied().unwrap_or(d);
         self.spawned = true;

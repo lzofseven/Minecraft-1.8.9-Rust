@@ -228,6 +228,46 @@ fn cave(x: i32, y: i32, z: i32) -> bool {
     dx * dx + dy * dy + dz * dz <= 16 || (x == mx && z == mz && y > my && (cx + cz).rem_euclid(2) == 0)
 }
 
+/// Ganchos de ambiente que o jogo consulta a cada quadro ou tick: lidos uma vez (o `getenv` varre o ambiente inteiro).
+/// Guarda o valor bruto para cada ponto de uso manter a regra que já tinha.
+struct Ganchos {
+    ceu: Option<std::ffi::OsString>,
+    /// MINE_RS_DEMO_PARTICULAS definida (qualquer valor).
+    demo_particulas: bool,
+}
+
+impl Ganchos {
+    /// Monta os ganchos a partir de um leitor de ambiente (o de verdade, ou um falso nos testes).
+    fn ler(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        Self { ceu: var("MINE_RS_CEU"), demo_particulas: var("MINE_RS_DEMO_PARTICULAS").is_some() }
+    }
+}
+
+fn ganchos() -> &'static Ganchos {
+    static G: std::sync::OnceLock<Ganchos> = std::sync::OnceLock::new();
+    G.get_or_init(|| Ganchos::ler(|n| std::env::var_os(n)))
+}
+
+/// `std::env::var`: vazio vale, mas o que não é UTF-8 não vale.
+fn como_var(v: Option<&std::ffi::OsStr>) -> Option<&str> {
+    v?.to_str()
+}
+
+/// Valor de MINE_RS_CEU como `std::env::var("MINE_RS_CEU").ok()` devolvia.
+pub fn ceu_valor() -> Option<&'static str> {
+    como_var(ganchos().ceu.as_deref())
+}
+
+/// MINE_RS_CEU definida (vazia ou não UTF-8 conta), como o `var_os().is_some()` de antes.
+pub fn ceu_ligado() -> bool {
+    ganchos().ceu.is_some()
+}
+
+/// MINE_RS_DEMO_PARTICULAS definida, como o `var_os().is_some()` de antes.
+pub fn demo_particulas() -> bool {
+    ganchos().demo_particulas
+}
+
 pub fn env(name: &str) -> Option<String> {
     std::env::var(format!("MINE_RS_TEST_{name}")).ok().filter(|v| !v.is_empty())
 }
@@ -293,3 +333,52 @@ const CHAT_DEMO: &[&str] = &[
     r#"{"text":"Esta é uma linha bem longa para testar a quebra por largura do chat: palavras e mais palavras seguidas, com cor que continua na linha de baixo e um link no fim ","color":"green","extra":[{"text":"https://example.com/um/caminho/bem/longo/para/quebrar","color":"aqua","underlined":true,"clickEvent":{"action":"open_url","value":"https://example.com/um/caminho/bem/longo"}}]}"#,
     r#"{"translate":"multiplayer.player.joined","with":["Lohan"],"color":"yellow"}"#,
 ];
+
+#[cfg(test)]
+mod testes_ganchos {
+    use super::{como_var, Ganchos};
+    use std::ffi::{OsStr, OsString};
+
+    /// Ganchos de um ambiente falso com o mesmo valor em todas as variáveis.
+    fn com(valor: Option<OsString>) -> Ganchos {
+        Ganchos::ler(|_| valor.clone())
+    }
+
+    #[test]
+    fn ganchos_ausente_e_vazia_e_valida_seguem_as_regras_antigas() {
+        let g = com(None);
+        assert!(g.ceu.is_none() && !g.demo_particulas);
+        // Vazia: os dois contam (`var_os`).
+        let g = com(Some("".into()));
+        assert!(g.ceu.is_some() && g.demo_particulas);
+        assert_eq!(como_var(g.ceu.as_deref()), Some(""));
+        let g = com(Some("1".into()));
+        assert!(g.demo_particulas);
+        assert_eq!(como_var(g.ceu.as_deref()), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ganchos_nao_utf8_ligam_so_o_que_usava_var_os() {
+        use std::os::unix::ffi::OsStringExt;
+        let g = com(Some(OsString::from_vec(vec![0xff, 0xfe])));
+        assert!(g.ceu.is_some() && g.demo_particulas);
+        assert_eq!(como_var(g.ceu.as_deref()), None);
+    }
+
+    #[test]
+    fn cada_gancho_le_a_sua_variavel() {
+        let g = Ganchos::ler(|n| (n == "MINE_RS_CEU").then(|| "6000,0.5".into()));
+        assert!(g.ceu.is_some() && !g.demo_particulas);
+        assert_eq!(como_var(g.ceu.as_deref()), Some("6000,0.5"));
+        let g = Ganchos::ler(|n| (n == "MINE_RS_DEMO_PARTICULAS").then(|| "1".into()));
+        assert!(g.ceu.is_none() && g.demo_particulas);
+    }
+
+    #[test]
+    fn como_var_segue_o_std_env_var() {
+        assert_eq!(como_var(None), None);
+        assert_eq!(como_var(Some(OsStr::new(""))), Some(""));
+        assert_eq!(como_var(Some(OsStr::new("6000,0.5"))), Some("6000,0.5"));
+    }
+}

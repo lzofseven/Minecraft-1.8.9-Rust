@@ -12,6 +12,18 @@ use mc_world::World;
 
 use crate::rain::{add_rain_particles, RainFx};
 
+/// Tudo que `sky::lightmap` lê: dimensão, hora, chuva, trovão, relâmpago, cintilar, gama, visão noturna e o `pt`.
+type ChaveLuz = (i32, i64, u32, u32, i32, u32, u32, Option<i32>, u32);
+
+fn chave_luz(w: &SkyWorld, flicker: f32, gamma: f32, night_vision: Option<i32>, pt: f32) -> ChaveLuz {
+    // Sem `..`: um campo novo em SkyWorld quebra a compilação e obriga a decidir se entra na chave.
+    // `flat` não entra: o mapa de luz não o lê.
+    let SkyWorld { dimension, time, flat: _, rain, thunder, lightning } = *w;
+    // O `pt` só pesa na visão noturna que ainda pisca (<= 200 ticks); fora disso o mapa não depende dele.
+    let pt = if matches!(night_vision, Some(t) if t <= 200) { pt.to_bits() } else { 0 };
+    (dimension, time, rain.to_bits(), thunder.to_bits(), lightning, flicker.to_bits(), gamma.to_bits(), night_vision, pt)
+}
+
 /// Entrada de um quadro.
 pub struct FrameIn {
     /// Fração do tick (partialTicks).
@@ -75,6 +87,8 @@ pub struct Atmosphere {
     pub world: SkyWorld,
     /// Mistura de cor do céu em cache: (posição, raio, `World.biome_rev`) -> cor.
     blend: Option<((i32, i32, i32, i32, u32), i32)>,
+    /// Mapa de luz do último quadro com a chave das entradas que o geraram (só muda no tick, não por quadro).
+    lm: Option<(ChaveLuz, [[u8; 3]; 256])>,
     flicker: f32,
     flicker_d: f32,
     fog1: f32,
@@ -89,7 +103,7 @@ pub struct Atmosphere {
 
 impl Default for Atmosphere {
     fn default() -> Self {
-        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, flicker: 0.0, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0 }
+        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, lm: None, flicker: 0.0, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0 }
     }
 }
 
@@ -145,7 +159,7 @@ impl Atmosphere {
         self.renderer_ticks = self.renderer_ticks.wrapping_add(1);
         self.fog2 = self.fog1;
         let (x, y, z) = (feet[0].floor() as i32, feet[1].floor() as i32, feet[2].floor() as i32);
-        if std::env::var_os("MINE_RS_CEU").is_some() {
+        if crate::test_world::ceu_ligado() {
             return;
         }
         let f3 = self.world.light_table()[Self::light_at(world, x, y, z, self.world.skylight_subtracted(1.0)) as usize];
@@ -201,6 +215,19 @@ impl Atmosphere {
         m
     }
 
+    /// `sky::lightmap` só quando alguma entrada mudou: tempo, clima e cintilar andam no tick, então a maioria dos quadros reaproveita.
+    fn lightmap(&mut self, gamma: f32, night_vision: Option<i32>, pt: f32) -> [[u8; 3]; 256] {
+        let chave = chave_luz(&self.world, self.flicker, gamma, night_vision, pt);
+        if let Some((k, lm)) = &self.lm {
+            if *k == chave {
+                return *lm;
+            }
+        }
+        let lm = sky::lightmap(&self.world, self.flicker, gamma, night_vision, pt);
+        self.lm = Some((chave, lm));
+        lm
+    }
+
     /// Tudo que o renderizador precisa neste quadro.
     pub fn frame(&mut self, world: &World, i: &FrameIn) -> FrameOut {
         let w = self.world;
@@ -247,7 +274,7 @@ impl Atmosphere {
             fog_color,
             fog_world: enc(sky::setup_fog(0, far.max(i.lod_far), &w, fog_medium, &i.fx, ex, ez)),
             fog_sky: enc(sky::setup_fog(-1, far, &w, fog_medium, &i.fx, ex, ez)),
-            lightmap: sky::lightmap(&w, self.flicker, i.gamma, i.fx.night_vision, pt),
+            lightmap: self.lightmap(i.gamma, i.fx.night_vision, pt),
         };
 
         let mut sky_list = Vec::new();
@@ -301,5 +328,71 @@ impl Atmosphere {
             d.model = shift * d.model;
         }
         FrameOut { sky, sky_draws: sky_list, weather_draws: weather, late_draws: late }
+    }
+}
+
+#[cfg(test)]
+mod testes_luz {
+    use super::*;
+
+    fn sorteio(s: &mut u64) -> u64 {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    }
+
+    fn f(s: &mut u64) -> f32 {
+        (sorteio(s) % 10_000) as f32 / 10_000.0
+    }
+
+    /// Estado aleatório; devolve (atmosfera, gama, visão noturna, pt).
+    fn estado(s: &mut u64) -> (Atmosphere, f32, Option<i32>, f32) {
+        let mut a = Atmosphere::default();
+        a.world.dimension = (sorteio(s) % 3) as i32 - 1;
+        a.world.time = (sorteio(s) % 100_000) as i64;
+        a.world.rain = f(s);
+        a.world.thunder = f(s);
+        a.world.lightning = (sorteio(s) % 3) as i32;
+        a.flicker = f(s) * 2.0 - 1.0;
+        let nv = [None, Some(0), Some(100), Some(200), Some(201), Some(500)][(sorteio(s) % 6) as usize];
+        (a, f(s) * 4.0, nv, f(s))
+    }
+
+    #[test]
+    fn cache_igual_ao_recalculo_em_mil_estados() {
+        let mut s = 0x9E3779B97F4A7C15u64;
+        for _ in 0..1500 {
+            let (mut a, gama, nv, pt) = estado(&mut s);
+            let esperado = sky::lightmap(&a.world, a.flicker, gama, nv, pt);
+            assert_eq!(a.lightmap(gama, nv, pt), esperado, "primeira (erro de cache)");
+            assert_eq!(a.lightmap(gama, nv, pt), esperado, "repetição (acerto)");
+            // pt diferente: só pode reaproveitar se o mapa não depende dele.
+            let pt2 = f(&mut s);
+            assert_eq!(a.lightmap(gama, nv, pt2), sky::lightmap(&a.world, a.flicker, gama, nv, pt2));
+            // Um campo por vez: cada um tem que invalidar o cache.
+            a.world.time += 6000;
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            a.world.rain = 1.0 - a.world.rain;
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            a.world.thunder = 1.0 - a.world.thunder;
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            a.world.lightning = 2 - a.world.lightning;
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            a.world.dimension = if a.world.dimension == 1 { 0 } else { 1 };
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            a.flicker += 0.37;
+            assert_eq!(a.lightmap(gama, nv, pt), sky::lightmap(&a.world, a.flicker, gama, nv, pt));
+            assert_eq!(a.lightmap(gama + 0.5, nv, pt), sky::lightmap(&a.world, a.flicker, gama + 0.5, nv, pt));
+            assert_eq!(a.lightmap(gama, Some(50), pt), sky::lightmap(&a.world, a.flicker, gama, Some(50), pt));
+        }
+    }
+
+    #[test]
+    fn pt_so_entra_na_chave_com_visao_noturna_piscando() {
+        let w = SkyWorld::default();
+        assert_eq!(chave_luz(&w, 0.0, 1.0, None, 0.2), chave_luz(&w, 0.0, 1.0, None, 0.8));
+        assert_eq!(chave_luz(&w, 0.0, 1.0, Some(201), 0.2), chave_luz(&w, 0.0, 1.0, Some(201), 0.8));
+        assert_ne!(chave_luz(&w, 0.0, 1.0, Some(200), 0.2), chave_luz(&w, 0.0, 1.0, Some(200), 0.8));
     }
 }
