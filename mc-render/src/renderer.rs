@@ -558,6 +558,108 @@ impl FrameBuf {
     }
 }
 
+/// Faixa (início e tamanho em bytes) de uma região do buffer de geometria do quadro.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Regiao {
+    ini: u64,
+    len: u64,
+}
+
+impl Regiao {
+    /// A fatia do buffer, ou `None` se a região está vazia: `Buffer::slice` entra em pânico com faixa vazia.
+    fn slice<'a>(&self, buf: &'a wgpu::Buffer) -> Option<wgpu::BufferSlice<'a>> {
+        (self.len > 0).then(|| buf.slice(self.ini..self.ini + self.len))
+    }
+}
+
+/// Onde cada geometria dinâmica do quadro caiu no `GeoBuf`. É local de `render`, nunca estado do
+/// `Renderer`.
+#[derive(Clone, Copy, Default)]
+struct GeoQuadro {
+    sky: Regiao,
+    mesh_v: Regiao,
+    mesh_i: Regiao,
+    ui_v: Regiao,
+    ui_i: Regiao,
+    particulas: Regiao,
+}
+
+/// Cada região começa alinhada a 16 bytes (o wgpu pede 4 para vértice, índice e instância).
+const GEO_ALINHA: u64 = 16;
+
+/// Põe as regiões em sequência, cada uma alinhada; devolve as faixas e o tamanho total (múltiplo de 16).
+fn dispor_regioes(tamanhos: [u64; 6]) -> ([Regiao; 6], u64) {
+    let alinha = |n: u64| n.div_ceil(GEO_ALINHA) * GEO_ALINHA;
+    let mut fim = 0;
+    let regioes = tamanhos.map(|len| {
+        let r = Regiao { ini: fim, len };
+        fim = alinha(fim + len);
+        r
+    });
+    (regioes, fim)
+}
+
+/// Copia cada fonte para a sua região de `dst`, só escrevendo e em ordem (a janela do `write_buffer_with` é
+/// memória de escrita combinada: não se lê dela).
+fn preencher_regioes(dst: &mut [u8], regioes: &[Regiao; 6], fontes: &[&[u8]; 6]) {
+    for (r, src) in regioes.iter().zip(fontes) {
+        dst[r.ini as usize..(r.ini + r.len) as usize].copy_from_slice(src);
+    }
+}
+
+/// Um buffer só para a geometria dinâmica do quadro (céu, malhas, GUI, instâncias das partículas), escrito com
+/// UM envio por quadro: cada `write_buffer` do wgpu cria um staging próprio, barreiras e uma cópia na GPU.
+struct GeoBuf {
+    buf: wgpu::Buffer,
+    cap: u64,
+    /// Reaproveitado pelo caminho sem janela mapeada (`write_buffer_with` devolveu `None`), para não alocar por quadro.
+    reserva: Vec<u8>,
+}
+
+/// Nova capacidade do `GeoBuf`: a mesma se o total cabe, senão o dobro (ou o total, se o dobro não basta).
+fn capacidade_geo(cap: u64, total: u64) -> u64 {
+    if total > cap { total.max(cap * 2) } else { cap }
+}
+
+impl GeoBuf {
+    fn new(device: &wgpu::Device) -> Self {
+        Self { buf: Self::alloc(device, FRAME_BUF_MIN), cap: FRAME_BUF_MIN, reserva: Vec::new() }
+    }
+
+    fn alloc(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("geometria do quadro"),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Cresce (ao dobro) se o total não couber, escreve as seis fontes numa só janela e devolve as faixas.
+    /// Ordem: céu, vértices e índices das malhas, vértices e índices da GUI, instâncias das partículas.
+    fn enviar(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, fontes: [&[u8]; 6]) -> GeoQuadro {
+        let (regioes, total) = dispor_regioes(fontes.map(|s| s.len() as u64));
+        let [sky, mesh_v, mesh_i, ui_v, ui_i, particulas] = regioes;
+        let geo = GeoQuadro { sky, mesh_v, mesh_i, ui_v, ui_i, particulas };
+        let Some(tam) = wgpu::BufferSize::new(total) else { return geo };
+        let cap = capacidade_geo(self.cap, total);
+        if cap != self.cap {
+            self.cap = cap;
+            self.buf = Self::alloc(device, self.cap);
+        }
+        match queue.write_buffer_with(&self.buf, 0, tam) {
+            Some(mut janela) => preencher_regioes(&mut janela, &regioes, &fontes),
+            None => {
+                self.reserva.clear();
+                self.reserva.resize(total as usize, 0);
+                preencher_regioes(&mut self.reserva, &regioes, &fontes);
+                queue.write_buffer(&self.buf, 0, &self.reserva);
+            }
+        }
+        geo
+    }
+}
+
 struct CustomTex {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
@@ -657,12 +759,8 @@ pub struct Renderer {
     obj_buf: wgpu::Buffer,
     obj_bg: wgpu::BindGroup,
     /// Geometria dinâmica do quadro (entidades, partículas, mão, GUI): buffers persistentes e o lote da vez.
-    mesh_vb: FrameBuf,
-    mesh_ib: FrameBuf,
+    geo_buf: GeoBuf,
     mesh_lote: Lote,
-    ui_vb: FrameBuf,
-    ui_ib: FrameBuf,
-    sky_vb: FrameBuf,
     sky_lote: Vec<SkyVertex>,
     sections: HashMap<(i32, i32, i32), SectionGpu>,
     far_tiles: HashMap<(i32, i32), FarTile>,
@@ -1071,12 +1169,8 @@ impl Renderer {
             repeat,
             obj_buf,
             obj_bg,
-            mesh_vb: FrameBuf::new(&device, wgpu::BufferUsages::VERTEX),
-            mesh_ib: FrameBuf::new(&device, wgpu::BufferUsages::INDEX),
+            geo_buf: GeoBuf::new(&device),
             mesh_lote: Lote::default(),
-            ui_vb: FrameBuf::new(&device, wgpu::BufferUsages::VERTEX),
-            ui_ib: FrameBuf::new(&device, wgpu::BufferUsages::INDEX),
-            sky_vb: FrameBuf::new(&device, wgpu::BufferUsages::VERTEX),
             sky_lote: Vec::new(),
             surface,
             offscreen,
@@ -1350,9 +1444,14 @@ impl Renderer {
     }
 
     /// Desenha uma geometria do lote do quadro; o `base` leva os índices até os vértices dela.
-    fn draw_mesh<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, g: &FrameGeom) {
-        pass.set_vertex_buffer(0, self.mesh_vb.buf.slice(..));
-        pass.set_index_buffer(self.mesh_ib.buf.slice(..), wgpu::IndexFormat::Uint32);
+    fn draw_mesh<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, g: &FrameGeom, geo: &GeoQuadro) {
+        let (Some(v), Some(i)) = (geo.mesh_v.slice(&self.geo_buf.buf), geo.mesh_i.slice(&self.geo_buf.buf)) else {
+            // Geometria com contagem mas sem dados no lote: desencontro entre as faixas e `g.count`.
+            debug_assert!(g.count == 0, "geometria do lote sem região de malha");
+            return;
+        };
+        pass.set_vertex_buffer(0, v);
+        pass.set_index_buffer(i, wgpu::IndexFormat::Uint32);
         pass.draw_indexed(g.first..g.first + g.count, g.base, 0..1);
     }
 
@@ -1658,7 +1757,6 @@ impl Renderer {
                 first
             })
             .collect();
-        self.sky_vb.upload(&self.device, &self.queue, bytemuck::cast_slice(&self.sky_lote));
 
         let espera = std::time::Instant::now();
         let frame = match &self.offscreen {
@@ -1749,12 +1847,21 @@ impl Renderer {
         let front = lote.push_all(f.models.get(f.front.clone()).unwrap_or_default());
         let hand = f.hand.map(|h| (lote.push_all(&h.models), lote.push_all(&h.overlays)));
         let gui = f.gui_models.map(|gm| lote.push_all(&gm.models)).unwrap_or_default();
-        self.mesh_vb.upload(&self.device, &self.queue, bytemuck::cast_slice(&self.mesh_lote.verts));
-        self.mesh_ib.upload(&self.device, &self.queue, bytemuck::cast_slice(&self.mesh_lote.indices));
-        self.particles.upload(&self.device, &self.queue, f.particles);
         let ui_count = f.ui.indices.len() as u32;
-        self.ui_vb.upload(&self.device, &self.queue, bytemuck::cast_slice(&f.ui.vertices));
-        self.ui_ib.upload(&self.device, &self.queue, bytemuck::cast_slice(&f.ui.indices));
+        // Um envio só para céu, malhas, GUI e instâncias das partículas (as faixas valem só neste `render`).
+        let geo = self.geo_buf.enviar(
+            &self.device,
+            &self.queue,
+            [
+                bytemuck::cast_slice(&self.sky_lote),
+                bytemuck::cast_slice(&self.mesh_lote.verts),
+                bytemuck::cast_slice(&self.mesh_lote.indices),
+                bytemuck::cast_slice(&f.ui.vertices),
+                bytemuck::cast_slice(&f.ui.indices),
+                bytemuck::cast_slice(&f.particles.instances),
+            ],
+        );
+        self.particles.upload(&self.queue, f.particles);
 
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
@@ -1803,9 +1910,11 @@ impl Renderer {
                     pass.set_pipeline(&self.sky_pipes[&keys[n]]);
                     pass.set_bind_group(0, bg, &[]);
                     pass.set_bind_group(1, &self.obj_bg, &[(n * std::mem::size_of::<ObjUniform>()) as u32]);
-                    pass.set_vertex_buffer(0, self.sky_vb.buf.slice(..));
                     let first = sky_first[n];
-                    pass.draw(first..first + d.verts.len() as u32, 0..1);
+                    if let Some(v) = geo.sky.slice(&self.geo_buf.buf) {
+                        pass.set_vertex_buffer(0, v);
+                        pass.draw(first..first + d.verts.len() as u32, 0..1);
+                    }
                 }
             };
             sky_pass(&mut pass, 0);
@@ -1826,15 +1935,17 @@ impl Renderer {
                 if !translucent {
                     if let Some(bg) = self.bind_group(*tex) {
                         pass.set_bind_group(0, bg, &[]);
-                        self.draw_mesh(&mut pass, g);
+                        self.draw_mesh(&mut pass, g, &geo);
                     }
                 }
             }
 
             // Partículas: depois das entidades e antes da água, camada a camada (como o EffectRenderer).
-            for d in &f.particles.draws {
-                if let Some(bg) = self.bind_group(d.tex) {
-                    self.particles.draw(&mut pass, d, bg);
+            if let Some(inst) = geo.particulas.slice(&self.geo_buf.buf) {
+                for d in &f.particles.draws {
+                    if let Some(bg) = self.bind_group(d.tex) {
+                        self.particles.draw(&mut pass, d, bg, inst);
+                    }
                 }
             }
 
@@ -1859,7 +1970,7 @@ impl Renderer {
                     if let Some(bg) = self.bind_group(tex) {
                         pass.set_pipeline(if add { &self.additive } else { &self.translucent });
                         pass.set_bind_group(0, bg, &[]);
-                        self.draw_mesh(&mut pass, g);
+                        self.draw_mesh(&mut pass, g, &geo);
                     }
                 }
             }
@@ -1871,7 +1982,7 @@ impl Renderer {
                 for (tex, _, g) in list {
                     if let Some(bg) = self.bind_group(*tex) {
                         pass.set_bind_group(0, bg, &[]);
-                        self.draw_mesh(&mut pass, g);
+                        self.draw_mesh(&mut pass, g, &geo);
                     }
                 }
             }
@@ -1883,7 +1994,7 @@ impl Renderer {
                     if !translucent {
                         if let Some(bg) = self.bind_group(*tex) {
                             pass.set_bind_group(0, bg, &[]);
-                            self.draw_mesh(&mut pass, g);
+                            self.draw_mesh(&mut pass, g, &geo);
                         }
                     }
                 }
@@ -1921,7 +2032,7 @@ impl Renderer {
                     if *translucent == want {
                         if let Some(bg) = self.hand_bind_group(*tex) {
                             pass.set_bind_group(0, bg, &[]);
-                            self.draw_mesh(&mut pass, g);
+                            self.draw_mesh(&mut pass, g, &geo);
                         }
                     }
                 }
@@ -1930,7 +2041,7 @@ impl Renderer {
             for (tex, _, g) in overlays {
                 if let Some(bg) = self.hand_bind_group(*tex) {
                     pass.set_bind_group(0, bg, &[]);
-                    self.draw_mesh(&mut pass, g);
+                    self.draw_mesh(&mut pass, g, &geo);
                 }
             }
             // A mira é da GUI: vem depois da mão.
@@ -1943,19 +2054,16 @@ impl Renderer {
             }
         }
         if ui_count > 0 {
-            let gamma_view = match (&frame, &self.offscreen) {
-                (Some(fr), _) => fr.texture.create_view(&view),
-                (_, Some(t)) => t.create_view(&view),
-                (None, None) => return Ok(()),
-            };
+            // A GUI usa a vista do alvo do quadro (mesmo descritor): sem outra por quadro.
             let gui_pass = |enc: &mut wgpu::CommandEncoder, range: std::ops::Range<u32>| {
-                if range.is_empty() {
-                    return;
-                }
+                // As fatias saem antes do passe: sem dados de GUI, não se abre um passe vazio.
+                let bufs = geo.ui_v.slice(&self.geo_buf.buf).zip(geo.ui_i.slice(&self.geo_buf.buf));
+                debug_assert!(range.is_empty() || bufs.is_some(), "lote da GUI sem região de vértices ou índices");
+                let Some((v, i)) = bufs.filter(|_| !range.is_empty()) else { return };
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("gui"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &gamma_view,
+                        view: &target,
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                     })],
@@ -1964,8 +2072,8 @@ impl Renderer {
                     occlusion_query_set: None,
                 });
                 pass.set_bind_group(0, &self.ui_bg, &[]);
-                pass.set_vertex_buffer(0, self.ui_vb.buf.slice(..));
-                pass.set_index_buffer(self.ui_ib.buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, v);
+                pass.set_index_buffer(i, wgpu::IndexFormat::Uint32);
                 // A vinheta no meio do lote vai com a mistura dela.
                 match f.ui.vignette.clone().filter(|v| v.start >= range.start && v.end <= range.end) {
                     Some(v) => {
@@ -2018,7 +2126,7 @@ impl Renderer {
                             if *translucent == want {
                                 if let Some(bg) = self.gui_bind_group(*tex) {
                                     pass.set_bind_group(0, bg, &[]);
-                                    self.draw_mesh(&mut pass, g);
+                                    self.draw_mesh(&mut pass, g, &geo);
                                 }
                             }
                         }
@@ -2087,7 +2195,57 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::SHADER;
+    use super::{dispor_regioes, preencher_regioes, Regiao, SHADER};
+
+    #[test]
+    fn regioes_alinhadas_em_sequencia_sem_sobrepor() {
+        let (r, total) = dispor_regioes([10, 0, 32, 5, 17, 1]);
+        assert_eq!(r[0], Regiao { ini: 0, len: 10 });
+        assert_eq!(r[1], Regiao { ini: 16, len: 0 });
+        assert_eq!(r[2], Regiao { ini: 16, len: 32 });
+        assert_eq!(r[3], Regiao { ini: 48, len: 5 });
+        assert_eq!(r[4], Regiao { ini: 64, len: 17 });
+        assert_eq!(r[5], Regiao { ini: 96, len: 1 });
+        assert_eq!(total, 112);
+        for x in r {
+            assert_eq!(x.ini % 16, 0);
+        }
+    }
+
+    #[test]
+    fn capacidade_geo_cresce_ao_dobro_ou_ao_total() {
+        assert_eq!(super::capacidade_geo(100, 0), 100);
+        assert_eq!(super::capacidade_geo(100, 100), 100);
+        assert_eq!(super::capacidade_geo(100, 101), 200);
+        assert_eq!(super::capacidade_geo(100, 200), 200);
+        assert_eq!(super::capacidade_geo(100, 5000), 5000);
+    }
+
+    #[test]
+    fn regioes_todas_vazias_somam_zero() {
+        let (r, total) = dispor_regioes([0; 6]);
+        assert_eq!(total, 0);
+        assert!(r.iter().all(|x| x.len == 0 && x.ini == 0));
+    }
+
+    #[test]
+    fn preencher_poe_cada_fonte_na_sua_faixa() {
+        let a = [1u8; 10];
+        let b: [u8; 0] = [];
+        let c = [3u8; 32];
+        let d = [4u8; 5];
+        let e = [5u8; 17];
+        let g = [6u8; 4];
+        let fontes: [&[u8]; 6] = [&a, &b, &c, &d, &e, &g];
+        let (r, total) = dispor_regioes(fontes.map(|s| s.len() as u64));
+        let mut dst = vec![0xEEu8; total as usize];
+        preencher_regioes(&mut dst, &r, &fontes);
+        for (reg, src) in r.iter().zip(fontes) {
+            assert_eq!(&dst[reg.ini as usize..(reg.ini + reg.len) as usize], src);
+        }
+        // O buraco de alinhamento não é tocado.
+        assert_eq!(dst[10], 0xEE);
+    }
 
     fn camera(yaw: f32, pitch: f32) -> super::Camera {
         super::Camera { eye: glam::Vec3::ZERO, yaw, pitch, fov_deg: 70.0, view_distance: 128.0, view: None, sky_view: None }

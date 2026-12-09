@@ -100,14 +100,12 @@ fn vs_particle(@builtin(vertex_index) vi: u32, p: ParticleIn) -> VsOut {
 }
 "#;
 
-/// Buffer de instâncias, câmera e os dois pipelines (com e sem escrita de profundidade).
+/// Câmera e os dois pipelines (com e sem escrita de profundidade).
 pub struct ParticlePass {
     with_depth: wgpu::RenderPipeline,
     no_depth: wgpu::RenderPipeline,
     cam: wgpu::Buffer,
     cam_bg: wgpu::BindGroup,
-    instances: wgpu::Buffer,
-    cap: u64,
 }
 
 impl ParticlePass {
@@ -169,44 +167,28 @@ impl ParticlePass {
                 cache: None,
             })
         };
-        let cap = 64 * 1024;
-        Self { with_depth: pipeline(true), no_depth: pipeline(false), cam, cam_bg, instances: Self::alloc(device, cap), cap }
+        Self { with_depth: pipeline(true), no_depth: pipeline(false), cam, cam_bg }
     }
 
-    fn alloc(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instâncias das partículas"),
-            size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
-    }
-
-    /// Sobe as instâncias e a câmera do quadro (antes do passe).
-    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, b: &ParticleBatch) {
+    /// Sobe a câmera do quadro (antes do passe). As instâncias vão no buffer de geometria do quadro, num envio só.
+    pub fn upload(&mut self, queue: &wgpu::Queue, b: &ParticleBatch) {
         if b.instances.is_empty() {
             return;
         }
-        let bytes: &[u8] = bytemuck::cast_slice(&b.instances);
-        if bytes.len() as u64 > self.cap {
-            self.cap = (bytes.len() as u64).next_power_of_two();
-            self.instances = Self::alloc(device, self.cap);
-        }
-        queue.write_buffer(&self.instances, 0, bytes);
         let r = b.rot;
         let cam: [f32; 8] = [r[0], r[1], r[2], r[3], r[4], 0.0, 0.0, 0.0];
         queue.write_buffer(&self.cam, 0, bytemuck::cast_slice(&cam));
     }
 
-    /// Um trecho; `bg` é o grupo 0 da textura dele.
-    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, d: &ParticleDraw, bg: &'a wgpu::BindGroup) {
+    /// Um trecho; `bg` é o grupo 0 da textura dele e `instances` a faixa das instâncias do quadro.
+    pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, d: &ParticleDraw, bg: &'a wgpu::BindGroup, instances: wgpu::BufferSlice<'a>) {
         if d.range.is_empty() {
             return;
         }
         pass.set_pipeline(if d.translucent { &self.no_depth } else { &self.with_depth });
         pass.set_bind_group(0, bg, &[]);
         pass.set_bind_group(1, &self.cam_bg, &[]);
-        pass.set_vertex_buffer(0, self.instances.slice(..));
+        pass.set_vertex_buffer(0, instances);
         pass.draw(0..6, d.range.clone());
     }
 }
