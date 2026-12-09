@@ -216,8 +216,6 @@ pub struct TickOut {
     pub movement: Option<MovePacket>,
     /// Montado: C0C (lado, frente, pulo, agachar) depois do C05.
     pub steer: Option<(f32, f32, bool, bool)>,
-    /// `onItemUseFinish` no cliente: a comida/poção na mão acabou de ser usada.
-    pub item_finished: bool,
 }
 
 /// Largura e altura do jogador como `float` (`setSize(0.6F, 1.8F)`).
@@ -270,6 +268,8 @@ pub struct Player {
     pub max_hurt_time: i32,
     pub attacked_at_yaw: f32,
     pub item_use: Option<ItemUse>,
+    /// O status 9 do servidor terminou o uso de um item: o jogo prevê o resultado no inventário (`onItemUseFinish`).
+    pub item_finished: bool,
     /// Amplificadores de Salto, Pressa e Fadiga; Cegueira.
     /// Amplificador com sinal (o S1D manda um byte; negativo diminui o pulo).
     pub jump_boost: Option<i8>,
@@ -363,6 +363,7 @@ impl Default for Player {
             max_hurt_time: 0,
             attacked_at_yaw: 0.0,
             item_use: None,
+            item_finished: false,
             jump_boost: None,
             haste: None,
             depth_strider: 0,
@@ -685,6 +686,18 @@ impl Player {
         self.item_use.is_some()
     }
 
+    /// `clearItemInUse`: o uso para sem terminar (o item da mão foi trocado ou reescrito pelo servidor).
+    pub fn clear_item_use(&mut self) {
+        self.item_use = None;
+    }
+
+    /// `handleStatusUpdate(9)` -> `onItemUseFinish`: o servidor terminou o uso do item (comer, beber).
+    pub fn finish_item_use(&mut self) {
+        if self.item_use.take().is_some() {
+            self.item_finished = true;
+        }
+    }
+
     /// `swingItem` (o pacote é mandado por quem chama).
     pub fn swing_item(&mut self) {
         let end = self.arm_swing_end();
@@ -764,15 +777,14 @@ impl Player {
         if self.spectator {
             self.on_ground = false;
         }
-        // EntityPlayer.onUpdate (Forge): com a contagem zerada o próprio cliente termina o uso (onItemUseFinish),
-        // um tick depois do servidor; senão conta.
+        // EntityPlayer.onUpdate (1.8.9 sem Forge): o cliente só conta (`--itemInUseCount == 0 && !isRemote`); quem
+        // termina o uso é o servidor, com o status 9. Até lá o jogador segue usando (lento e sem correr), e por isso
+        // a corrida depois de uma poção começa DEPOIS do S20 dela, que chega junto do status 9: o bônus de corrida
+        // entra por cima dos modificadores do servidor. Terminando sozinho (como o Forge), a corrida viria antes do
+        // S20, que apaga os modificadores e deixa o bônus de fora até o próximo golpe; servidores com anticheat
+        // simulam sem o bônus dali em diante e puxam o jogador.
         if let Some(u) = &mut self.item_use {
-            if u.count <= 0 {
-                self.item_use = None;
-                out.item_finished = true;
-            } else {
-                u.count -= 1;
-            }
+            u.count = u.count.wrapping_sub(1);
         }
         // EntityLivingBase.onEntityUpdate / Entity.onEntityUpdate
         self.prev_swing_progress = self.swing_progress;

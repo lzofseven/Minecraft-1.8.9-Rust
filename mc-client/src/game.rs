@@ -945,8 +945,18 @@ impl Game {
                         self.set_grab(true);
                     }
                 }
-                NetEvent::SetSlot { window, slot, item } => self.inv.set_slot(window, slot, item),
-                NetEvent::WindowItems { window, items } => self.inv.set_items(window, items),
+                NetEvent::SetSlot { window, slot, item } => {
+                    if window == 0 && slot == 36 + self.hud.selected as i16 {
+                        self.mao_reescrita_pelo_servidor();
+                    }
+                    self.inv.set_slot(window, slot, item)
+                }
+                NetEvent::WindowItems { window, items } => {
+                    if window == 0 {
+                        self.mao_reescrita_pelo_servidor();
+                    }
+                    self.inv.set_items(window, items)
+                }
                 // handleConfirmTransaction: janela 0 (inventário) ou a aberta, recusada -> C0F aceito.
                 NetEvent::Transaction { window, action } => {
                     if window == 0 || window == self.inv.window_id() {
@@ -1200,6 +1210,10 @@ impl Game {
                         }
                     }
                     self.entities.handle(e, &mut self.player);
+                    // handleStatusUpdate(9) -> onItemUseFinish: a comida/poção some da mão na hora, antes do S2F.
+                    if std::mem::take(&mut self.player.item_finished) {
+                        self.finish_item_use();
+                    }
                 }
                 NetEvent::Sound(s) => self.sound.play(&s.name, s.volume, s.pitch, s.pos),
                 NetEvent::ResourcePack { url, hash } => self.on_resource_pack(url, hash),
@@ -1518,9 +1532,6 @@ impl Game {
         self.entities.tick_objects(&self.world, &self.table);
         if out.abilities {
             self.send_abilities();
-        }
-        if out.item_finished {
-            self.finish_item_use();
         }
         let own = self.entities.own_id.unwrap_or(0);
         let riding_horse = self.player.riding.is_some_and(|id| self.hud.track.is_horse_saddled(id));
@@ -2288,6 +2299,14 @@ impl Game {
             self.player.item_use = Some(crate::physics::ItemUse { action, max_duration: dur, count: dur });
             self.use_slot = Some((self.hud.selected, held.id, held.damage));
         }
+    }
+
+    /// S2F/S30 da janela 0 no slot da mão: o Java põe um `ItemStack` novo ali, e o `EntityPlayer.onUpdate` compara
+    /// o objeto (`itemstack == itemInUse`), então o uso para mesmo que o item seja igual (`clearItemInUse`, sem
+    /// pacote). É assim que o uso acaba quando o servidor cancela o consumo e só reenvia o slot, sem o status 9.
+    fn mao_reescrita_pelo_servidor(&mut self) {
+        self.player.clear_item_use();
+        self.use_slot = None;
     }
 
     /// `EntityPlayer.onItemUseFinish` no cliente: comida some uma da pilha, poção vira frasco (fora do criativo).

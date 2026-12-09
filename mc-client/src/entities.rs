@@ -1294,7 +1294,7 @@ impl Entities {
             EntityPacket::Status { id, status } if Some(id) == self.own_id => match status {
                 // Dano no próprio jogador (câmera de dano) e fim do uso do item (comer, beber).
                 2 => player.hurt_status(),
-                9 => player.item_use = None,
+                9 => player.finish_item_use(),
                 22 => player.reduced_debug = true,
                 23 => player.reduced_debug = false,
                 _ => {}

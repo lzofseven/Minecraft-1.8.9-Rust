@@ -312,3 +312,58 @@ fn montado_manda_c0c_com_shift() {
     let out = p.tick(&w, &t, &Keys { sneak: true, ..Default::default() });
     assert_eq!(out.actions, vec![0]);
 }
+
+/// O uso de um item (poção, comida) no cliente 1.8.9 sem Forge: a contagem zera e passa, mas quem termina o uso é
+/// o servidor, com o status 9 (`--itemInUseCount == 0 && !isRemote`). Até lá o jogador segue lento e sem correr.
+#[test]
+fn uso_do_item_so_termina_com_o_status_9() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let mut p = on_floor(0.0, 0.0);
+    p.item_use = Some(ItemUse { action: UseAction::Drink, max_duration: 32, count: 32 });
+    let keys = Keys { forward: true, sprint: true, ..Default::default() };
+    for tick in 0..40 {
+        let out = p.tick(&w, &t, &keys);
+        assert!(p.is_using_item(), "tick {tick}: o cliente não termina o uso sozinho");
+        assert!(!p.sprinting && !out.actions.contains(&3), "tick {tick}: usando item não corre");
+    }
+    assert_eq!(p.item_use.unwrap().count, -8);
+    assert!(!p.item_finished);
+    // O status 9: o uso termina, o jogo é avisado uma vez e a corrida engata no tick seguinte.
+    p.finish_item_use();
+    assert!(!p.is_using_item() && p.item_finished);
+    p.item_finished = false;
+    p.finish_item_use();
+    assert!(!p.item_finished, "status 9 sem item em uso não termina nada");
+    let out = p.tick(&w, &t, &keys);
+    assert!(p.sprinting && out.actions.contains(&3));
+    // O servidor reescreve o slot da mão sem o status 9 (consumo cancelado): o uso para sem terminar nada.
+    p.item_use = Some(ItemUse { action: UseAction::Eat, max_duration: 32, count: -3 });
+    p.clear_item_use();
+    assert!(!p.is_using_item() && !p.item_finished);
+}
+
+/// A poção de Velocidade II. O S20 do fim da poção vem sem o bônus de
+/// corrida (o servidor ainda não sabe da corrida) e apaga os modificadores do cliente (`removeAllModifiers`). Como
+/// o uso só termina com o status 9, que chega junto desse S20, a corrida começa depois dele e o bônus entra por
+/// cima: 0,1 x 1,4 x 1,3 = 0,182. Terminando o uso sozinho (Forge), a corrida vinha antes do S20 e o jogador
+/// ficava em 0,14 correndo; depois do primeiro golpe o cliente voltava a 0,182 e o servidor seguia simulando 0,14.
+#[test]
+fn corrida_depois_da_pocao_de_velocidade_leva_o_bonus() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let mut p = on_floor(0.0, 0.0);
+    p.item_use = Some(ItemUse { action: UseAction::Drink, max_duration: 32, count: 32 });
+    let keys = Keys { forward: true, sprint: true, ..Default::default() };
+    // 33 ticks: no 33º a contagem já zerou e o status 9 ainda não chegou.
+    for _ in 0..33 {
+        p.tick(&w, &t, &keys);
+    }
+    assert!(p.is_using_item() && !p.sprinting);
+    // Status 9 e, logo atrás, o S20 com a Velocidade II (operação 2, +0,4) e sem a corrida.
+    p.finish_item_use();
+    p.speed.base = 0.10000000149011612;
+    p.speed.modifiers = vec![(0x91AEAA56_376B_4498_935B_2F7F68070635, 0.4000000059604645, 2)];
+    assert!((p.speed.value() - 0.14).abs() < 1e-6);
+    p.tick(&w, &t, &keys);
+    assert!(p.sprinting);
+    assert!((p.speed.value() - 0.182).abs() < 1e-6, "velocidade {}", p.speed.value());
+}
