@@ -237,6 +237,74 @@ pub struct Biped {
     pub tex: (f32, f32),
 }
 
+/// Biped do jogador emprestado do pool da thread (um por `slim`), já no estado de `Biped::player(slim)`. Devolve ao pool ao
+/// sair de escopo; em pânico descarta (nunca guarda um modelo meio alterado). Se o slot estiver ocupado (reentrância), usa um novo.
+pub struct PlayerModel {
+    slim: bool,
+    m: std::mem::ManuallyDrop<Biped>,
+}
+
+struct PlayerPool {
+    molde: [Biped; 2],
+    livre: [Option<Biped>; 2],
+}
+
+// O pool é por thread e o desenho das entidades roda só na thread principal; se algum dia rodar em várias
+// (rayon), cada thread ganha o próprio molde: continua correto, só gasta memória extra.
+thread_local! {
+    static PLAYER_POOL: std::cell::RefCell<PlayerPool> = std::cell::RefCell::new(PlayerPool {
+        molde: [Biped::player(false), Biped::player(true)],
+        livre: [None, None],
+    });
+}
+
+impl PlayerModel {
+    pub fn take(slim: bool) -> Self {
+        let i = slim as usize;
+        let m = PLAYER_POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            match p.livre[i].take() {
+                Some(mut m) => {
+                    m.reset_from(&p.molde[i]);
+                    m
+                }
+                None => p.molde[i].clone(),
+            }
+        });
+        Self { slim, m: std::mem::ManuallyDrop::new(m) }
+    }
+}
+
+impl std::ops::Deref for PlayerModel {
+    type Target = Biped;
+    fn deref(&self) -> &Biped {
+        &self.m
+    }
+}
+
+impl std::ops::DerefMut for PlayerModel {
+    fn deref_mut(&mut self) -> &mut Biped {
+        &mut self.m
+    }
+}
+
+impl Drop for PlayerModel {
+    fn drop(&mut self) {
+        // SAFETY: `m` é lido uma única vez, aqui, e `self` não é mais usado depois do Drop.
+        let m = unsafe { std::mem::ManuallyDrop::take(&mut self.m) };
+        if std::thread::panicking() {
+            return;
+        }
+        let i = self.slim as usize;
+        // `try_with`: no encerramento da thread o pool pode já ter sido destruído.
+        let _ = PLAYER_POOL.try_with(|p| {
+            if let Ok(mut p) = p.try_borrow_mut() {
+                p.livre[i] = Some(m);
+            }
+        });
+    }
+}
+
 /// Bits do metadado 10 do jogador (`EnumPlayerModelParts`).
 pub mod skin_parts {
     pub const JACKET: u8 = 0x02;
@@ -315,6 +383,35 @@ impl Biped {
         let jacket = Part::new([0.0, 0.0, 0.0]).cube((16, 32), [-4.0, 0.0, -2.0], [8, 12, 4], 0.25, false);
         m.wear = Some(Box::new([jacket, left_sleeve, right_sleeve, left_pants, right_pants]));
         m
+    }
+
+    /// Devolve pivô, ângulo e visibilidade ao estado do `molde` sem tocar nos cubos: reaproveita o modelo em vez de
+    /// reconstruir 12 `Part` (e seus `Vec`) por jogador por quadro. O molde (`Biped::player`) é a única fonte do estado inicial.
+    pub fn reset_from(&mut self, molde: &Biped) {
+        fn parte(p: &mut Part, m: &Part) {
+            p.pivot = m.pivot;
+            p.rot = m.rot;
+            p.show = m.show;
+            for (a, b) in p.children.iter_mut().zip(&m.children) {
+                parte(a, b);
+            }
+        }
+        for (p, m) in [
+            (&mut self.head, &molde.head),
+            (&mut self.hat, &molde.hat),
+            (&mut self.body, &molde.body),
+            (&mut self.right_arm, &molde.right_arm),
+            (&mut self.left_arm, &molde.left_arm),
+            (&mut self.right_leg, &molde.right_leg),
+            (&mut self.left_leg, &molde.left_leg),
+        ] {
+            parte(p, m);
+        }
+        if let (Some(w), Some(mw)) = (&mut self.wear, &molde.wear) {
+            for (p, m) in w.iter_mut().zip(mw.iter()) {
+                parte(p, m);
+            }
+        }
     }
 
     /// `ModelZombie()`: o biped com textura 64x64 (zumbi e porco-zumbi).
@@ -582,6 +679,113 @@ pub fn living_matrix(pos: Vec3, body_yaw: f32, death_tilt_deg: f32, scale: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cenarios() -> Vec<(u8, Anim, bool)> {
+        let b = Anim::default();
+        vec![
+            (0x7F, Anim { sneak: true, ..b }, false),
+            (0x7F, Anim { riding: true, ..b }, false),
+            (0x00, Anim { held_right: 1, swing: 0.6, ..b }, false),
+            (0x7E, Anim { held_right: 3, ..b }, false),
+            (0x42, Anim { aimed_bow: true, held_right: 1, ..b }, false),
+            (0x7F, Anim { child: true, limb_swing: 9.0, limb_amount: 1.0, age: 33.3, head_yaw: 70.0, head_pitch: -80.0, ..b }, false),
+            (0x7F, Anim { sneak: true, swing: 0.3, ..b }, true),
+            (0x7F, b, false),
+        ]
+    }
+
+    fn novo(slim: bool, bits: u8, a: &Anim, so_cabeca: bool) -> Biped {
+        let mut m = Biped::player(slim);
+        m.set_skin_parts(bits);
+        m.pose(a);
+        if so_cabeca {
+            m.head_only();
+        }
+        m
+    }
+
+    #[test]
+    fn biped_reaproveitado_igual_ao_novo() {
+        for slim in [false, true] {
+            let molde = Biped::player(slim);
+            let mut m = Biped::player(slim);
+            for (bits, a, so_cabeca) in cenarios() {
+                m.reset_from(&molde);
+                m.set_skin_parts(bits);
+                m.pose(&a);
+                if so_cabeca {
+                    m.head_only();
+                }
+                assert_eq!(format!("{m:?}"), format!("{:?}", novo(slim, bits, &a, so_cabeca)));
+                let (mut g1, mut g2) = (Geometry::default(), Geometry::default());
+                let mat = Mat4::IDENTITY;
+                let mut s1 = Sink { geo: &mut g1, tex: (64.0, 64.0), tint: [1.0; 3], alpha: 255, light: FULL_LIGHT, lights: WORLD_LIGHTS };
+                m.emit(&mut s1, &mat, &a);
+                let mut s2 = Sink { geo: &mut g2, tex: (64.0, 64.0), tint: [1.0; 3], alpha: 255, light: FULL_LIGHT, lights: WORLD_LIGHTS };
+                novo(slim, bits, &a, so_cabeca).emit(&mut s2, &mat, &a);
+                assert_eq!(format!("{:?}", g1.vertices), format!("{:?}", g2.vertices));
+            }
+        }
+    }
+
+    #[test]
+    fn espectador_nao_vaza_para_o_proximo_jogador() {
+        let a = Anim::default();
+        let mut x = PlayerModel::take(false);
+        x.set_skin_parts(0);
+        x.pose(&Anim { sneak: true, ..a });
+        x.head_only();
+        drop(x);
+        let mut y = PlayerModel::take(false);
+        y.set_skin_parts(0x7F);
+        y.pose(&a);
+        assert_eq!(format!("{:?}", *y), format!("{:?}", novo(false, 0x7F, &a, false)));
+    }
+
+    #[test]
+    fn pool_reentrante_e_slim_separados() {
+        let a = Anim::default();
+        let x = PlayerModel::take(true);
+        let mut y = PlayerModel::take(true); // slot ocupado: modelo novo, sem pânico
+        y.pose(&Anim { sneak: true, ..a });
+        let z = PlayerModel::take(false);
+        assert_ne!(x.right_arm.cubes[0].size, z.right_arm.cubes[0].size);
+        drop(y);
+        drop(x);
+        let w = PlayerModel::take(true);
+        assert_eq!(format!("{:?}", *w), format!("{:?}", Biped::player(true)));
+    }
+
+    /// Devolver os modelos fora de ordem, com poses sujas diferentes, nunca deixa estado para o próximo take.
+    #[test]
+    fn drops_fora_de_ordem_com_poses_sujas_voltam_limpos() {
+        let a = Anim::default();
+        let mut x = PlayerModel::take(false);
+        let mut y = PlayerModel::take(false);
+        x.pose(&Anim { sneak: true, ..a });
+        y.set_skin_parts(0);
+        y.head_only();
+        drop(y);
+        drop(x);
+        for _ in 0..2 {
+            let w = PlayerModel::take(false);
+            assert_eq!(format!("{:?}", *w), format!("{:?}", Biped::player(false)));
+        }
+    }
+
+    /// Em pânico o modelo sujo é descartado e não volta ao pool.
+    #[test]
+    fn panico_descarta_o_modelo_em_uso() {
+        let r = std::panic::catch_unwind(|| {
+            let mut m = PlayerModel::take(true);
+            m.pose(&Anim { sneak: true, ..Anim::default() });
+            m.head_only();
+            panic!("falha no meio do desenho");
+        });
+        assert!(r.is_err());
+        let w = PlayerModel::take(true);
+        assert_eq!(format!("{:?}", *w), format!("{:?}", Biped::player(true)));
+    }
 
     fn sink_geo(f: impl FnOnce(&mut Sink)) -> Geometry {
         let mut geo = Geometry::default();

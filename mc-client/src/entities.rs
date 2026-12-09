@@ -1947,7 +1947,7 @@ fn draw_model(
                     _ => {}
                 }
             }
-            let mut m = Biped::player(slim);
+            let mut m = crate::models::PlayerModel::take(slim);
             m.set_skin_parts(e.meta_byte(10) as u8);
             m.pose(&anim);
             if players.get(uuid).is_some_and(|p| p.gamemode == 3) {
