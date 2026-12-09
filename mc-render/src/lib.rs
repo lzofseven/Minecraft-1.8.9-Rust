@@ -9,6 +9,7 @@ pub mod particle_pass;
 pub mod resources;
 mod renderer;
 mod sections;
+mod translucent_sort;
 pub mod sky;
 pub mod skygeo;
 pub mod ui;

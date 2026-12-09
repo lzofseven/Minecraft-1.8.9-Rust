@@ -486,6 +486,8 @@ struct Part {
 #[derive(Default)]
 struct SectionGpu {
     parts: [Option<Part>; 4],
+    /// Cópia da camada TRANSLUCENT para reordenar os quads quando o olho anda (`resortTransparency`).
+    ordem: Option<Box<crate::translucent_sort::Ordenavel>>,
 }
 
 /// `DrawIndexedIndirectArgs`: contagem, instâncias, primeiro índice, vértice base, primeira instância.
@@ -769,6 +771,8 @@ pub struct Renderer {
     /// Vértices e índices de todas as seções, e os argumentos dos desenhos indiretos do quadro.
     sec_vb: crate::arena::Pool,
     sec_ib: crate::arena::Pool,
+    /// Rascunhos da reordenação dos translúcidos, reaproveitados entre quadros.
+    ordem_tmp: (crate::translucent_sort::Rascunho, Vec<((i32, i32, i32), f32)>),
     indirect: FrameBuf,
     /// `Features::MULTI_DRAW_INDIRECT`: uma camada inteira num comando; sem ele, um `draw_indexed` por seção.
     multi_draw: bool,
@@ -1216,6 +1220,7 @@ impl Renderer {
             next_custom: 1,
             crosshair,
             sections: HashMap::new(),
+            ordem_tmp: Default::default(),
             far_tiles: HashMap::new(),
             far_blocks,
             far_water_blocks,
@@ -1463,6 +1468,9 @@ impl Renderer {
                 s.parts[n] = self.put_part(g);
             }
         }
+        if s.parts[3].is_some() {
+            s.ordem = crate::translucent_sort::Ordenavel::new(&mesh.translucent).map(Box::new);
+        }
         if s.parts.iter().any(Option::is_some) {
             self.sections.insert(key, s);
         }
@@ -1484,6 +1492,34 @@ impl Renderer {
             self.sec_vb.release(p.v);
             self.sec_ib.release(p.i);
         }
+    }
+
+    /// Reordena de trás para a frente os quads translúcidos das seções mais perto cujo olho da última ordem
+    /// ficou a mais de um bloco (`RenderGlobal.setupTerrain` + `resortTransparency`), escrevendo os índices no
+    /// mesmo pedaço do buffer.
+    fn reordenar_translucidos(&mut self, eye: Vec3) {
+        use crate::translucent_sort::RESORT_POR_QUADRO;
+        let (mut r, mut velhas) = std::mem::take(&mut self.ordem_tmp);
+        velhas.clear();
+        let centro = |k: &(i32, i32, i32)| Vec3::new(k.0 as f32 * 16.0 + 8.0, k.1 as f32 * 16.0 + 8.0, k.2 as f32 * 16.0 + 8.0);
+        velhas.extend(
+            self.sections
+                .iter()
+                .filter(|(_, s)| s.ordem.as_ref().is_some_and(|o| o.velha(eye)))
+                .map(|(k, _)| (*k, centro(k).distance_squared(eye))),
+        );
+        if velhas.len() > RESORT_POR_QUADRO {
+            velhas.select_nth_unstable_by(RESORT_POR_QUADRO, |a, b| a.1.total_cmp(&b.1));
+            velhas.truncate(RESORT_POR_QUADRO);
+        }
+        for (k, _) in &velhas {
+            let Some(s) = self.sections.get_mut(k) else { continue };
+            let (Some(o), Some(p)) = (s.ordem.as_mut(), s.parts[3].as_ref()) else { continue };
+            let out = o.ordenar(eye, &mut r);
+            debug_assert_eq!(out.len() as u32, p.i.len);
+            self.queue.write_buffer(&self.sec_ib.buf, p.i.start as u64 * 4, bytemuck::cast_slice(out));
+        }
+        self.ordem_tmp = (r, velhas);
     }
 
     pub fn remove(&mut self, key: (i32, i32, i32)) {
@@ -1661,6 +1697,7 @@ impl Renderer {
     /// Desenha um quadro. Só devolve erro quando não dá para continuar.
     pub fn render(&mut self, f: &Frame) -> Result<(), String> {
         let cam = f.cam;
+        self.reordenar_translucidos(cam.eye);
         let aspect = self.config.width as f32 / self.config.height as f32;
         let vp = match f.far {
             Some(ff) => self.view_proj_to(cam, cam.view_distance.max(ff.distance + 64.0)),
