@@ -85,12 +85,26 @@ impl Part {
         self.pivot = from.pivot;
     }
 
+    /// `parent` x translação do ponto de giro x rotação Z x Y x X.
+    ///
+    /// Ponto de giro na origem e ângulo zero são a matriz identidade: pulados, a matriz é a mesma (teste
+    /// `matriz_da_parte_pula_as_identidades`) sem o seno e o cosseno nem o produto. É o custo que domina o desenho
+    /// dos jogadores (36 rotações por jogador; parado, 24 delas são zero).
     pub fn matrix(&self, parent: &Mat4) -> Mat4 {
-        *parent
-            * Mat4::from_translation(self.pivot / 16.0)
-            * Mat4::from_rotation_z(self.rot.z)
-            * Mat4::from_rotation_y(self.rot.y)
-            * Mat4::from_rotation_x(self.rot.x)
+        let mut m = *parent;
+        if self.pivot != Vec3::ZERO {
+            m *= Mat4::from_translation(self.pivot / 16.0);
+        }
+        if self.rot.z != 0.0 {
+            m *= Mat4::from_rotation_z(self.rot.z);
+        }
+        if self.rot.y != 0.0 {
+            m *= Mat4::from_rotation_y(self.rot.y);
+        }
+        if self.rot.x != 0.0 {
+            m *= Mat4::from_rotation_x(self.rot.x);
+        }
+        m
     }
 
     #[cfg(test)]
@@ -574,6 +588,38 @@ mod tests {
         let mut s = Sink { geo: &mut geo, tex: (64.0, 64.0), tint: [1.0; 3], alpha: 255, light: FULL_LIGHT, lights: WORLD_LIGHTS };
         f(&mut s);
         geo
+    }
+
+    /// Pular o ponto de giro na origem e os ângulos zero dá a mesma matriz do produto completo, em todas as
+    /// combinações de eixos zerados (inclusive o zero negativo).
+    #[test]
+    fn matriz_da_parte_pula_as_identidades() {
+        fn completa(p: &Part, parent: &Mat4) -> Mat4 {
+            *parent * Mat4::from_translation(p.pivot / 16.0) * Mat4::from_rotation_z(p.rot.z) * Mat4::from_rotation_y(p.rot.y) * Mat4::from_rotation_x(p.rot.x)
+        }
+        let pais = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(12.5, 64.0, -7.25)) * Mat4::from_rotation_y(2.1) * Mat4::from_scale(Vec3::new(-0.9375, -0.9375, 0.9375)),
+            Mat4::from_translation(Vec3::new(-300.0, 5.0, 811.0)) * Mat4::from_rotation_y(-0.4) * Mat4::from_rotation_z(0.3) * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
+        ];
+        let angulos = [0.0f32, -0.0, 0.37, -1.2];
+        let pivos = [Vec3::ZERO, Vec3::new(-5.0, 2.0, 0.0), Vec3::new(1.9, 12.0, 0.0)];
+        let mut casos = 0;
+        for pai in &pais {
+            for pivo in pivos {
+                for z in angulos {
+                    for y in angulos {
+                        for x in angulos {
+                            let mut p = Part::new(pivo.to_array());
+                            p.rot = Vec3::new(x, y, z);
+                            assert_eq!(p.matrix(pai).to_cols_array(), completa(&p, pai).to_cols_array(), "pivô {pivo:?}, rot ({x}, {y}, {z})");
+                            casos += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(casos, 3 * 3 * 64);
     }
 
     #[test]
