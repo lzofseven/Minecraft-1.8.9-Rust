@@ -371,15 +371,19 @@ fn rarity_color_name(s: &Slot, lang: &Lang) -> String {
     match s.display_name() {
         Some(n) => format!("§o{n}"),
         None => {
-            let base = lang.item_name(s.id, s.damage).unwrap_or_else(|| format!("#{}:{}", s.id, s.damage));
+            let base = lang.stack_name(s).unwrap_or_else(|| format!("#{}:{}", s.id, s.damage));
             if s.enchanted() { format!("§b{base}") } else { base }
         }
     }
 }
 
-/// Dica do item (`renderToolTip`): nome (itálico se tem nome próprio) e lore.
+/// Dica do item (`renderToolTip`): nome (itálico se tem nome próprio), o `addInformation` da poção (a menos que o
+/// `HideFlags` tenha o bit 32) e a lore.
 pub(crate) fn item_tooltip(s: &Slot, lang: &Lang) -> Vec<String> {
     let mut lines = vec![rarity_color_name(s, lang)];
+    if s.id == crate::potion::item::ID && s.hide_flags() & 32 == 0 {
+        lines.extend(crate::potion::item::tooltip(s, lang));
+    }
     for l in s.lore() {
         lines.push(format!("§5§o{l}"));
     }
@@ -811,8 +815,8 @@ fn anvil_sync(inv: &mut Inventory, ui: &mut UiBatch, lang: &Lang, l: i32, t: i32
     }
     inv.ui.anvil_init = true;
     inv.ui.anvil_last0 = cur.clone();
-    let text = cur.as_ref().map_or(String::new(), |s| s.display_name().map(str::to_string).or_else(|| lang.item_name(s.id, s.damage)).unwrap_or_default());
-    inv.ui.anvil_default = cur.as_ref().and_then(|s| lang.item_name(s.id, s.damage)).unwrap_or_default();
+    let text = cur.as_ref().map_or(String::new(), |s| s.display_name().map(str::to_string).or_else(|| lang.stack_name(s)).unwrap_or_default());
+    inv.ui.anvil_default = cur.as_ref().and_then(|s| lang.stack_name(s)).unwrap_or_default();
     if let Some(f) = inv.ui.anvil_field.as_mut() {
         f.x = l + 62;
         f.y = t + 24;

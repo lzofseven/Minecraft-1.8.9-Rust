@@ -1362,7 +1362,7 @@ impl Game {
         let held = self.held().map(|s| {
             let name = match s.display_name() {
                 Some(n) => format!("§o{n}"),
-                None => self.lang.item_name(s.id, s.damage).unwrap_or_default(),
+                None => self.lang.stack_name(&s).unwrap_or_default(),
             };
             (s, name)
         });

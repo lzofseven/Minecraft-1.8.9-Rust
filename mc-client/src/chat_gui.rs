@@ -713,24 +713,14 @@ fn item_by_id(id: i32) -> Option<i16> {
     crate::gen_chat_tables::ITEM_NAMES.binary_search_by_key(&id, |(i, _)| *i).ok().map(|_| id as i16)
 }
 
-fn nbt_number(n: &Nbt) -> Option<i64> {
-    match n {
-        Nbt::Byte(v) => Some(*v as i64),
-        Nbt::Short(v) => Some(*v as i64),
-        Nbt::Int(v) => Some(*v as i64),
-        Nbt::Long(v) => Some(*v),
-        _ => None,
-    }
-}
-
 /// `ItemStack.loadItemStackFromNBT`: `None` se o item não existe.
 pub fn item_from_nbt(nbt: &Nbt) -> Option<Slot> {
     let id = match nbt.get("id") {
         Some(Nbt::String(s)) => item_by_name_or_id(s)?,
-        other => item_by_id(other.and_then(nbt_number).unwrap_or(0) as i16 as i32)?,
+        other => item_by_id(other.and_then(Nbt::number).unwrap_or(0) as i16 as i32)?,
     };
-    let count = nbt.get("Count").and_then(nbt_number).unwrap_or(0) as i8 as u8;
-    let damage = (nbt.get("Damage").and_then(nbt_number).unwrap_or(0) as i16).max(0);
+    let count = nbt.get("Count").and_then(Nbt::number).unwrap_or(0) as i8 as u8;
+    let damage = (nbt.get("Damage").and_then(Nbt::number).unwrap_or(0) as i16).max(0);
     let tag = match nbt.get("tag") {
         Some(t @ Nbt::Compound(_)) => Some(t.clone()),
         _ => None,
