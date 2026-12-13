@@ -370,23 +370,41 @@ impl Inventory {
     /// (guiLeft, guiTop, xSize, ySize) da tela para uma janela de `w` x `h` pixels de GUI.
     pub fn frame(&self, w: f32, h: f32) -> (i32, i32, i32, i32) {
         let (xs, ys) = gui_size(self.kind(), self.container().len());
-        // Sempre no centro, mesmo com efeitos (pedido do Lohan, como o `centralizar` do LzTweaks); o painel dos
-        // efeitos continua à esquerda da tela.
+        // Sempre no centro, mesmo com efeitos (sem o deslocamento do `InventoryEffectRenderer`); o painel dos efeitos
+        // vai para o lado que tiver espaço (`draw_effects`).
         ((w as i32 - xs) / 2, ((h as i32) - ys) / 2, xs, ys)
     }
 
-    /// `GuiInventory` e `GuiContainerCreative` são `InventoryEffectRenderer`: com efeitos o painel aparece à
-    /// esquerda (a tela fica no centro, sem o deslocamento do vanilla).
+    /// `GuiInventory` e `GuiContainerCreative` são `InventoryEffectRenderer`: mostram os efeitos de poção ao lado
+    /// da tela (que fica no centro, sem o deslocamento do vanilla).
     pub fn effect_screen(&self) -> bool {
         self.own_screen && self.open.is_none() && self.special.is_none()
     }
 
-    /// `InventoryEffectRenderer.drawActivePotionEffects`.
-    pub fn draw_effects(&self, ui: &mut UiBatch, left: i32, top: i32) {
+    /// `InventoryEffectRenderer.drawActivePotionEffects` para uma tela de `xs` de largura no centro de uma janela de
+    /// `w` px de GUI. Como a tela não anda, o painel vai à esquerda se couber, senão à direita, senão vira uma coluna
+    /// compacta (ícone e duração); não sai da tela nem cobre o inventário além do que o painel do Java já cobre.
+    pub fn draw_effects(&self, ui: &mut UiBatch, left: i32, top: i32, xs: i32, w: i32) {
+        use crate::potion::{centered_placement, panel_at, Placement, COMPACT_H, COMPACT_W, PANEL_STEP};
         if !self.effect_screen() || self.effects.is_empty() {
             return;
         }
-        for r in crate::potion::panel(&self.effects, left, top) {
+        let x = match centered_placement(left, xs, w) {
+            Placement::Full(x) => x,
+            Placement::Compact(x) => {
+                for r in panel_at(&self.effects, x, top, COMPACT_H + 1) {
+                    ui.rect(r.x as f32, r.y as f32, COMPACT_W as f32, COMPACT_H as f32, 0xC0101010);
+                    if let Some((u, v)) = r.icon {
+                        ui.gui(mc_render::ui::INVENTORY, (r.x + 5) as f32, (r.y + 2) as f32, u as f32, v as f32, 18.0, 18.0);
+                    }
+                    let tw = ui.text_width(&r.duration);
+                    ui.text_scaled(r.x as f32 + (COMPACT_W as f32 - tw * 0.75) / 2.0, (r.y + 21) as f32, &r.duration, 0x7F7F7F, true, 0.75);
+                }
+                return;
+            }
+            Placement::Hidden => return,
+        };
+        for r in panel_at(&self.effects, x, top, PANEL_STEP) {
             ui.gui(mc_render::ui::INVENTORY, r.x as f32, r.y as f32, 0.0, 166.0, 140.0, 32.0);
             if let Some((u, v)) = r.icon {
                 ui.gui(mc_render::ui::INVENTORY, (r.x + 6) as f32, (r.y + 7) as f32, u as f32, v as f32, 18.0, 18.0);
