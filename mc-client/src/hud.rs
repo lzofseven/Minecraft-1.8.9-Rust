@@ -34,6 +34,8 @@ pub struct Team {
     pub visibility: u8,
     /// `getChatFormat().getColorIndex()` quando é uma das 16 cores (RESET por padrão).
     pub color: Option<u8>,
+    /// `getSeeFriendlyInvisiblesEnabled`: os jogadores do time veem os colegas invisíveis (como fantasmas).
+    pub see_friendly_invisibles: bool,
 }
 
 #[derive(Default)]
