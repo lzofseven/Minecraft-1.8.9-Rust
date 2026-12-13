@@ -17,6 +17,15 @@ impl Uuid {
         Self(((msb as u128) << 64) | lsb as u128)
     }
 
+    /// UUID em texto, com ou sem hífens (o do S02 e o da sessão).
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex: String = s.chars().filter(|c| *c != '-').collect();
+        if hex.len() != 32 {
+            return None;
+        }
+        u128::from_str_radix(&hex, 16).ok().map(Self)
+    }
+
     /// `UUID.hashCode()` do Java (decide Steve ou Alex na skin padrão).
     pub fn java_hash(self) -> i32 {
         let hilo = (self.0 >> 64) as u64 ^ self.0 as u64;

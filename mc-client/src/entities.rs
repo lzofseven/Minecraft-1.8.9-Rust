@@ -660,6 +660,10 @@ pub struct Entities {
     pub list: HashMap<i32, Entity>,
     /// Lista de jogadores (0x38), para o tab.
     pub players: HashMap<Uuid, PlayerInfo>,
+    /// UUID do próprio jogador no servidor (S02 do login); `None` no mundo de teste.
+    pub login: Option<Uuid>,
+    /// Última entrada do tab do próprio jogador vista (o `playerInfo` que o `AbstractClientPlayer` guarda).
+    own_seen: Option<(Uuid, Option<SkinRef>)>,
     /// Id do próprio jogador (Join Game).
     pub own_id: Option<i32>,
     textures: Textures,
@@ -827,32 +831,59 @@ impl Entities {
             .collect()
     }
 
-    /// Skin do próprio jogador: a da lista de jogadores (pelo nome) ou, sem propriedades,
-    /// a do sessionserver pelo UUID da sessão; enquanto não chega, a padrão.
-    /// Capa do próprio jogador (`getLocationCape` pela entrada do tab, ou o perfil pelo sessionserver).
-    pub fn local_cape(&mut self, name: &str, uuid: Option<&str>) -> Option<u32> {
-        let listed = self.players.values().find(|p| p.name == name)?;
-        let url = match listed.skin.as_ref() {
-            Some(s) => s.cape.clone(),
-            None => uuid.and_then(|u| self.textures.profile(u)).and_then(|s| s.cape),
-        }?;
+    /// Conexão nova (`NetHandlerPlayClient` novo): lista do tab vazia e o login e a entrada própria esquecidos.
+    pub fn new_connection(&mut self) {
+        self.players.clear();
+        self.login = None;
+        self.own_seen = None;
+    }
+
+    /// `AbstractClientPlayer.getPlayerInfo`: a entrada do tab com o UUID do login; sem login (mundo de teste), a do
+    /// nome. Se ela sai da lista (plugins de tab), fica a última vista, como o `playerInfo` guardado no Java. Trocar
+    /// a skin por comando (o plugin tira e põe a entrada com a textura nova) muda a skin na hora.
+    fn own_entry(&mut self, name: &str) -> Option<(Uuid, Option<SkinRef>)> {
+        let found = match self.login {
+            Some(u) => self.players.get(&u).map(|p| (u, p.skin.clone())),
+            None => self.players.iter().find(|(_, p)| p.name == name).map(|(u, p)| (*u, p.skin.clone())),
+        };
+        if found.is_some() {
+            self.own_seen.clone_from(&found);
+            return found;
+        }
+        self.own_seen.clone().filter(|(u, _)| self.login.is_none_or(|l| l == *u))
+    }
+
+    /// Skin (e capa) do próprio jogador como no `SkinManager.loadProfileTextures`: a textura da entrada do tab; sem
+    /// textura, a do sessionserver só quando o UUID é o da própria conta (`session_uuid`). Devolve também o UUID da
+    /// skin padrão (Steve ou Alex).
+    fn own_skin_ref(&mut self, name: &str, session_uuid: Option<&str>) -> (Option<SkinRef>, Uuid) {
+        let session = session_uuid.and_then(Uuid::parse);
+        let entry = self.own_entry(name);
+        let uuid = entry.as_ref().map(|e| e.0).or(self.login).or(session).unwrap_or(Uuid(0));
+        let skin = match entry.and_then(|e| e.1) {
+            Some(s) => Some(s),
+            None if session == Some(uuid) => session_uuid.and_then(|u| self.textures.profile(u)),
+            None => None,
+        };
+        (skin, uuid)
+    }
+
+    /// Capa do próprio jogador (`getLocationCape`).
+    pub fn local_cape(&mut self, name: &str, session_uuid: Option<&str>) -> Option<u32> {
+        let url = self.own_skin_ref(name, session_uuid).0?.cape?;
         self.textures.cape(&url)
     }
 
-    pub fn local_skin(&mut self, r: &mut Renderer, jar: &mut Jar, name: &str, uuid: Option<&str>) -> Option<(u32, bool)> {
+    /// Skin do próprio jogador (`getLocationSkin`); enquanto a textura não chega, a padrão do UUID.
+    pub fn local_skin(&mut self, r: &mut Renderer, jar: &mut Jar, name: &str, session_uuid: Option<&str>) -> Option<(u32, bool)> {
         self.textures.poll(r);
-        let listed = self.players.iter().find(|(_, p)| p.name == name).map(|(u, p)| (*u, p.skin.clone()));
-        let own_uuid = listed.as_ref().map(|l| l.0).or_else(|| uuid.and_then(|u| u128::from_str_radix(u, 16).ok()).map(Uuid));
-        let skin = match listed.and_then(|l| l.1) {
-            Some(s) => Some(s),
-            None => uuid.and_then(|u| self.textures.profile(u)),
-        };
+        let (skin, uuid) = self.own_skin_ref(name, session_uuid);
         if let Some(s) = skin {
             if let Some(id) = self.textures.skin(&s.url) {
                 return Some((id, s.slim));
             }
         }
-        let (path, slim) = default_skin(own_uuid.unwrap_or(Uuid(0)));
+        let (path, slim) = default_skin(uuid);
         self.textures.jar(r, jar, path).map(|id| (id, slim))
     }
 }
@@ -2157,6 +2188,33 @@ mod tests {
 
     fn player_entity() -> Entity {
         Entity::new(1, Kind::Player { uuid: Uuid(2), name: "Steve".into(), skin: None }, [0, 64 * 32, 0], 0.0, 0.0)
+    }
+
+    #[test]
+    fn skin_propria_vem_da_entrada_do_uuid_do_login() {
+        let skin = |url: &str| Some(crate::skins::SkinRef { url: url.into(), slim: false, cape: None });
+        let info = |name: &str, s: Option<crate::skins::SkinRef>| PlayerInfo { name: name.into(), display_name: None, ping: 0, gamemode: 0, skin: s, properties: Vec::new() };
+        let (eu, outro) = (Uuid(0xA), Uuid(0xB));
+        let mut e = Entities::default();
+        e.login = Some(eu);
+        // Outra entrada com o meu nome (NPC, nick) não conta: vale a do UUID do login.
+        e.players.insert(outro, info("Steve", skin("http://textures.minecraft.net/texture/npc")));
+        e.players.insert(eu, info("Apelido", skin("http://textures.minecraft.net/texture/antiga")));
+        assert_eq!(e.own_skin_ref("Steve", None).0, skin("http://textures.minecraft.net/texture/antiga"));
+        // /skin: o plugin tira e põe a entrada com a textura nova; muda na hora.
+        e.player_list(PlayerListAction::Remove { uuid: eu });
+        e.player_list(PlayerListAction::Add { uuid: eu, name: "Apelido".into(), properties: Vec::new(), gamemode: 0, ping: 0, display_name: None });
+        e.players.get_mut(&eu).unwrap().skin = skin("http://textures.minecraft.net/texture/nova");
+        assert_eq!(e.own_skin_ref("Steve", None).0, skin("http://textures.minecraft.net/texture/nova"));
+        // Fora da lista (plugin de tab): fica a última vista.
+        e.players.remove(&eu);
+        assert_eq!(e.own_skin_ref("Steve", None), (skin("http://textures.minecraft.net/texture/nova"), eu));
+        // Entrada sem textura e UUID que não é o da conta (servidor offline): skin padrão, não a da conta.
+        e.players.insert(eu, info("Apelido", None));
+        assert_eq!(e.own_skin_ref("Steve", Some("00000000000000000000000000000fff")), (None, eu));
+        // Conexão nova: nada do servidor anterior.
+        e.new_connection();
+        assert_eq!(e.own_skin_ref("Steve", None), (None, Uuid(0)));
     }
 
     #[test]
