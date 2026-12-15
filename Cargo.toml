@@ -28,4 +28,14 @@ pollster = "0.4"
 rayon = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rodio = { version = "0.20", default-features = false, features = ["vorbis"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+foldhash = "0.1"
+
+# Binário de distribuição: LTO completo e uma unidade de código. Medido na Iris Xe (mesma rota,
+# intercalado com o release): CPU do render -11% e da BFS de visibilidade -10%, binário 25 -> 18 MB. Fica fora do
+# `release` porque o `cargo test --release` usa o release: o build do zero sobe de ~1 para ~3,5 min e cada build
+# incremental refaz o LTO inteiro. `cargo build --profile dist -p mc-client` -> target/dist/mc-client.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

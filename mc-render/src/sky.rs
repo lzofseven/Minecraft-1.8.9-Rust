@@ -592,6 +592,20 @@ pub fn look_vector(pitch: f32, yaw: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fullbright_15_acende_todo_o_mapa_de_luz() {
+        for sun in [0.0f32, 0.2, 1.0] {
+            for flicker in [-0.5f32, 0.0, 0.5] {
+                let lm = lightmap_core(&SkyWorld::default(), sun, flicker, 15.0, None, 1.0);
+                for (i, px) in lm.iter().enumerate() {
+                    assert!(px.iter().all(|&c| c >= 245), "célula {i} (céu {}, bloco {}) = {px:?} com sol {sun} e chama {flicker}", i / 16, i % 16);
+                }
+            }
+        }
+    }
+
+    use super::*;
+
     fn bits(s: &str) -> f32 {
         f32::from_bits(u32::from_str_radix(s, 16).unwrap())
     }

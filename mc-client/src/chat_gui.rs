@@ -200,9 +200,26 @@ pub struct NewChat {
     pub drawn: Vec<Drawn>,
     pub scroll_pos: i32,
     pub is_scrolled: bool,
+    /// Chat do LzTweaks (`CustomChat`): desenho próprio e mensagens repetidas agrupadas.
+    pub lz: Option<crate::lzcfg::LzChat>,
+    lz_state: LzChatState,
+}
+
+/// Estado do `CustomChat`: última mensagem, repetições e a animação de entrada.
+#[derive(Default)]
+struct LzChatState {
+    last_text: String,
+    repeat: u32,
+    last_drawn: usize,
+    anim_start: Option<std::time::Instant>,
+    anim_lines: usize,
 }
 
 impl NewChat {
+    pub fn with_lz(lz: Option<crate::lzcfg::LzChat>) -> Self {
+        Self { lz, ..Default::default() }
+    }
+
     /// `clearChatMessages` (F3+D; o `Hud` é recriado ao sair do servidor).
     pub fn clear(&mut self) {
         self.drawn.clear();
@@ -244,7 +261,38 @@ impl NewChat {
 
     /// `printChatMessageWithOptionalDeletion`: com `id != 0` troca a linha anterior de mesmo id.
     pub fn print_with_id(&mut self, ui: &mut UiBatch, cfg: &ChatCfg, open: bool, comp: &Component, id: i32, counter: i32) {
-        self.set_chat_line(ui, cfg, open, comp, id, counter, false);
+        let Some(lz) = self.lz else {
+            self.set_chat_line(ui, cfg, open, comp, id, counter, false);
+            return;
+        };
+        // CustomChat.printChatMessageWithOptionalDeletion: repetida troca a última no lugar, com (xN) e sem deslizar.
+        let text = comp.unformatted_text();
+        let mut comp = comp.clone();
+        let st = &mut self.lz_state;
+        if lz.compact && id == 0 && !text.trim().is_empty() && text == st.last_text && st.last_drawn > 0 && self.drawn.len() >= st.last_drawn && !self.lines.is_empty() {
+            st.repeat += 1;
+            self.drawn.drain(0..st.last_drawn);
+            self.lines.remove(0);
+            comp.siblings.push(Component::text(format!(" §7(x{})", st.repeat)));
+            st.anim_start = None;
+        } else {
+            st.repeat = 1;
+            st.last_text = text;
+            st.anim_start = Some(std::time::Instant::now());
+        }
+        // CustomChat: "§<cor>[HH:mm] §r" com a mensagem como irmã.
+        if let Some(c) = lz.timestamps {
+            let (_, _, h, m, _) = crate::lzhud::local_time();
+            let mut stamped = Component::text(format!("§{c}[{h:02}:{m:02}] §r"));
+            stamped.siblings.push(comp);
+            comp = stamped;
+        }
+        let width = (cfg.chat_width() as f32 / cfg.scale).floor() as i32;
+        st.last_drawn = split_text(ui, &comp, width, false, false, cfg.colors).len();
+        if st.anim_start.is_some() {
+            st.anim_lines = st.last_drawn;
+        }
+        self.set_chat_line(ui, cfg, open, &comp, id, counter, false);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -288,6 +336,10 @@ impl NewChat {
     /// `drawChat`. `h` é a altura da tela em pixels de GUI (o jogo translada `h - 48`).
     pub fn draw(&mut self, ui: &mut UiBatch, cfg: &ChatCfg, open: bool, tick: i32, h: f32) {
         if cfg.visibility == 2 {
+            return;
+        }
+        if let Some(lz) = self.lz {
+            self.draw_lz(ui, cfg, open, tick, h, &lz);
             return;
         }
         let count = cfg.line_count(open);
@@ -336,6 +388,78 @@ impl NewChat {
                 let color: u32 = if self.is_scrolled { 13382451 } else { 3355562 };
                 gui::rect(ui, -3, -off, -1, -off - bar, color + (alpha << 24));
                 gui::rect(ui, -1, -off, -2, -off - bar, 13421772 + (alpha << 24));
+            }
+        }
+        ui.transform = saved;
+    }
+
+    /// `CustomChat.drawChat`: fundo e opacidade próprios, sombra, tempo visível e a pilha subindo quando chega
+    /// mensagem nova (as linhas novas entram com o alfa da animação).
+    fn draw_lz(&mut self, ui: &mut UiBatch, cfg: &ChatCfg, open: bool, tick: i32, h: f32, lz: &crate::lzcfg::LzChat) {
+        let count = cfg.line_count(open);
+        let total = self.drawn.len() as i32;
+        if total == 0 {
+            return;
+        }
+        let opacity = cfg.opacity * 0.9 + 0.1;
+        let scale = cfg.scale;
+        let width = (cfg.chat_width() as f32 / scale).ceil() as i32;
+        let fade_ticks = lz.fade_seconds * 20;
+        let (mut slide, mut fresh) = (0.0f32, 1.0f32);
+        let st = &mut self.lz_state;
+        if let (true, Some(start), 0) = (lz.smooth, st.anim_start, self.scroll_pos) {
+            let t = (start.elapsed().as_millis() as f32 / lz.smooth_ms as f32).min(1.0);
+            let eased = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+            slide = (1.0 - eased) * 9.0 * st.anim_lines as f32;
+            fresh = eased;
+            if t >= 1.0 {
+                st.anim_start = None;
+            }
+        }
+        let animating = lz.smooth && self.scroll_pos == 0 && st.anim_start.is_some();
+        let anim_lines = st.anim_lines as i32;
+        let saved = ui.transform;
+        ui.transform = Some([scale, 0.0, 0.0, scale, 2.0, h - 48.0 + 20.0 + slide * scale]);
+        let mut shown = 0;
+        let mut i = 0;
+        while i + self.scroll_pos < total && i < count {
+            let d = &self.drawn[(i + self.scroll_pos) as usize];
+            let age = tick - d.counter;
+            i += 1;
+            if !open && !lz.never_fade && age >= fade_ticks {
+                continue;
+            }
+            let mut alpha = 1.0f64;
+            if !open && !lz.never_fade {
+                alpha = ((1.0 - age as f64 / fade_ticks as f64) * 10.0).clamp(0.0, 1.0);
+                alpha *= alpha;
+            }
+            let mut a = (255.0 * alpha * opacity as f64) as i32;
+            if animating && i - 1 < anim_lines {
+                a = (a as f32 * fresh) as i32;
+            }
+            shown += 1;
+            if a <= 3 {
+                continue;
+            }
+            let y = -(i - 1) * FONT_HEIGHT;
+            if lz.background {
+                gui::rect(ui, 0, y - 9, width + 4, y, (((a as f64 * lz.bg_opacity) as u32) << 24) | lz.bg_color);
+            }
+            ui.text(0.0, (y - 8) as f32, &d.line.formatted_text(), ((a as u32) << 24) | 0xFFFFFF, lz.shadow);
+        }
+        if open {
+            // translate(-3, -slide): a barra de rolagem não anda com a animação.
+            ui.transform = Some([scale, 0.0, 0.0, scale, 2.0, h - 48.0 + 20.0]);
+            let total_h = total * FONT_HEIGHT + total;
+            let shown_h = shown * FONT_HEIGHT + shown;
+            if total_h != shown_h {
+                let off = self.scroll_pos * shown_h / total;
+                let bar = shown_h * shown_h / total_h;
+                let alpha: u32 = if off > 0 { 170 } else { 96 };
+                let color: u32 = if self.is_scrolled { 0xCC3333 } else { 0x3333AA };
+                gui::rect(ui, -3, -off, -1, -off - bar, color + (alpha << 24));
+                gui::rect(ui, -1, -off, -2, -off - bar, 0xCCCCCC + (alpha << 24));
             }
         }
         ui.transform = saved;
@@ -458,6 +582,11 @@ pub struct ChatScreen {
     waiting: bool,
     autocomplete_index: usize,
     pub found_names: Vec<String>,
+    /// O Enter fechou o chat (com ou sem mensagem): não sobra rascunho.
+    submitted: bool,
+    /// O texto inicial entrou antes do primeiro `layout` (tecla antes do primeiro quadro): a rolagem do campo foi
+    /// medida com largura 0 e é refeita no `draw`.
+    scroll_stale: bool,
 }
 
 impl ChatScreen {
@@ -478,12 +607,25 @@ impl ChatScreen {
             waiting: false,
             autocomplete_index: 0,
             found_names: Vec::new(),
+            submitted: false,
+            scroll_stale: false,
         }
+    }
+
+    /// O texto do campo, inclusive o inicial ainda não aplicado (chat que fechou antes do primeiro quadro).
+    pub fn current_text(&self) -> &str {
+        self.init_text.as_deref().unwrap_or(&self.input.text)
+    }
+
+    /// Se o Enter fechou o chat.
+    pub fn submitted(&self) -> bool {
+        self.submitted
     }
 
     fn ready(&mut self, ui: &mut UiBatch) {
         if let Some(t) = self.init_text.take() {
             self.input.set_text(ui, &t);
+            self.scroll_stale = self.input.w <= 0;
         }
     }
 
@@ -524,6 +666,7 @@ impl ChatScreen {
         match code {
             KeyCode::Escape => fx.push(ChatEffect::Close),
             KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.submitted = true;
                 let s = java_trim(&self.input.text).to_string();
                 if !s.is_empty() {
                     fx.push(ChatEffect::Send(s, true));
@@ -676,8 +819,13 @@ impl ChatScreen {
 
     /// `drawScreen` sem a dica: fundo do campo e o campo.
     pub fn draw(&mut self, ui: &mut UiBatch, w: i32, h: i32) {
-        self.ready(ui);
+        // initGui: o campo ganha a largura antes do setText (a rolagem que deixa o cursor à vista depende dela).
         self.layout(w, h);
+        self.ready(ui);
+        if std::mem::take(&mut self.scroll_stale) {
+            let cursor = self.input.cursor();
+            self.input.set_cursor(ui, cursor);
+        }
         gui::rect(ui, 2, h - 14, w - 2, h - 2, 0x8000_0000);
         self.input.draw(ui);
     }
@@ -713,24 +861,14 @@ fn item_by_id(id: i32) -> Option<i16> {
     crate::gen_chat_tables::ITEM_NAMES.binary_search_by_key(&id, |(i, _)| *i).ok().map(|_| id as i16)
 }
 
-fn nbt_number(n: &Nbt) -> Option<i64> {
-    match n {
-        Nbt::Byte(v) => Some(*v as i64),
-        Nbt::Short(v) => Some(*v as i64),
-        Nbt::Int(v) => Some(*v as i64),
-        Nbt::Long(v) => Some(*v),
-        _ => None,
-    }
-}
-
 /// `ItemStack.loadItemStackFromNBT`: `None` se o item não existe.
 pub fn item_from_nbt(nbt: &Nbt) -> Option<Slot> {
     let id = match nbt.get("id") {
         Some(Nbt::String(s)) => item_by_name_or_id(s)?,
-        other => item_by_id(other.and_then(nbt_number).unwrap_or(0) as i16 as i32)?,
+        other => item_by_id(other.and_then(Nbt::number).unwrap_or(0) as i16 as i32)?,
     };
-    let count = nbt.get("Count").and_then(nbt_number).unwrap_or(0) as i8 as u8;
-    let damage = (nbt.get("Damage").and_then(nbt_number).unwrap_or(0) as i16).max(0);
+    let count = nbt.get("Count").and_then(Nbt::number).unwrap_or(0) as i8 as u8;
+    let damage = (nbt.get("Damage").and_then(Nbt::number).unwrap_or(0) as i16).max(0);
     let tag = match nbt.get("tag") {
         Some(t @ Nbt::Compound(_)) => Some(t.clone()),
         _ => None,
@@ -908,6 +1046,18 @@ mod tests {
     }
 
     #[test]
+    fn chat_do_lztweaks_agrupa_as_repetidas() {
+        let mut u = ui();
+        let cfg = ChatCfg::default();
+        let mut chat = NewChat { lz: crate::lzcfg::LzChat::from(&crate::lzcfg::LzConfig::parse("chat {\n B:ativo=true\n}\n")), ..Default::default() };
+        for t in ["oi", "gg", "gg", "gg", "oi"] {
+            chat.print(&mut u, &cfg, false, &Component::text(t), 0);
+        }
+        let all: Vec<String> = chat.drawn.iter().map(|d| d.line.plain()).collect();
+        assert_eq!(all, ["oi", "gg (x3)", "oi"]);
+    }
+
+    #[test]
     fn lines_with_id_replace_the_previous_one() {
         let mut u = ui();
         let cfg = ChatCfg::default();
@@ -1019,6 +1169,29 @@ mod tests {
         let mut s = ChatScreen::new("", 0);
         s.key(&mut u, &mut chat, &cfg, 0, KeyCode::KeyA, Some("a§b"), false, false);
         assert_eq!(s.text(), "ab");
+    }
+
+    #[test]
+    fn initial_text_is_visible_with_the_cursor_at_the_end() {
+        let mut u = ui();
+        let texto = "indo pro mid, alguem cobre a base";
+        // Primeiro quadro antes de qualquer tecla (o caminho comum).
+        let mut s = ChatScreen::new(texto, 0);
+        s.draw(&mut u, 400, 240);
+        assert_eq!((s.input.cursor(), s.input.scroll()), (texto.len(), 0));
+        // Uma tecla antes do primeiro quadro: a rolagem é refeita quando o campo ganha largura.
+        let cfg = ChatCfg::default();
+        let mut chat = NewChat::default();
+        let mut s = ChatScreen::new(texto, 0);
+        s.key(&mut u, &mut chat, &cfg, 0, KeyCode::KeyA, Some("!"), false, false);
+        s.draw(&mut u, 400, 240);
+        assert_eq!(s.text(), "indo pro mid, alguem cobre a base!");
+        assert_eq!(s.input.scroll(), 0);
+        // Texto maior que o campo: rola só o necessário para o cursor no fim ficar à vista.
+        let longo = "a".repeat(100);
+        let mut s = ChatScreen::new(&longo, 0);
+        s.draw(&mut u, 200, 240);
+        assert!(s.input.scroll() > 0 && s.input.scroll() < 100, "rolagem {}", s.input.scroll());
     }
 
     #[test]

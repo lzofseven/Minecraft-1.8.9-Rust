@@ -1,4 +1,3 @@
 target/
 .local/
-logs/
-*.log
+__pycache__/

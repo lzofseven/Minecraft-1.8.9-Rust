@@ -89,7 +89,7 @@ impl Part {
     ///
     /// Ponto de giro na origem e ângulo zero são a matriz identidade: pulados, a matriz é a mesma (teste
     /// `matriz_da_parte_pula_as_identidades`) sem o seno e o cosseno nem o produto. É o custo que domina o desenho
-    /// dos jogadores (36 rotações por jogador; parado, 24 delas são zero).
+    /// dos jogadores (36 rotações por jogador; parado, 24 delas são zero): medido no `[ent]` em 08/12/2026.
     pub fn matrix(&self, parent: &Mat4) -> Mat4 {
         let mut m = *parent;
         if self.pivot != Vec3::ZERO {
@@ -215,6 +215,9 @@ pub struct Anim {
     /// 0..1 (`getSwingProgress`).
     pub swing: f32,
     pub sneak: bool,
+    /// Agachar 1.7 do OverflowAnimations (`MixinHumanoidModel_OldSneak` e afins): o corpo, a armadura, a cabeça
+    /// usada e o item na mão não descem os 0,2 do `render` agachado; a pose do `setRotationAngles` continua.
+    pub legacy_sneak: bool,
     pub riding: bool,
     /// 0 = mão vazia, 1 = segurando, 3 = defendendo.
     pub held_right: i32,
@@ -581,7 +584,7 @@ impl Biped {
         base.iter().map(|p| p.quad_count()).sum::<usize>() + self.wear.as_ref().map_or(0, |w| w.iter().map(Part::quad_count).sum())
     }
 
-    /// `ModelBiped.render` (+ `ModelPlayer.render`): filhote com cabeça maior, agachado desce 0.2.
+    /// `ModelBiped.render` (+ `ModelPlayer.render`): filhote com cabeça maior, agachado desce 0.2 (fora o 1.7).
     pub fn emit(&self, sink: &mut Sink, m: &Mat4, a: &Anim) {
         sink.tex = self.tex;
         let body_parts = [&self.body, &self.right_arm, &self.left_arm, &self.right_leg, &self.left_leg];
@@ -596,7 +599,7 @@ impl Biped {
             }
             return;
         }
-        let m = if a.sneak { *m * Mat4::from_translation(Vec3::new(0.0, 0.2, 0.0)) } else { *m };
+        let m = if a.sneak && !a.legacy_sneak { *m * Mat4::from_translation(Vec3::new(0.0, 0.2, 0.0)) } else { *m };
         sink.part(&self.head, &m);
         body_parts.iter().for_each(|p| sink.part(p, &m));
         sink.part(&self.hat, &m);
@@ -673,7 +676,25 @@ pub fn living_matrix(pos: Vec3, body_yaw: f32, death_tilt_deg: f32, scale: f32) 
         * Mat4::from_rotation_y((180.0 - body_yaw).to_radians())
         * Mat4::from_rotation_z(death_tilt_deg.to_radians())
         * Mat4::from_scale(Vec3::new(-scale, -scale, scale))
-        * Mat4::from_translation(Vec3::new(0.0, -1.5078125, 0.0))
+        * Mat4::from_translation(Vec3::new(0.0, MODEL_Y_OFFSET, 0.0))
+}
+
+/// `RendererLivingEntity.doRender`: `translate(0, -1.5078125F, 0)` depois do `scale(-1, -1, 1)`.
+pub const MODEL_Y_OFFSET: f32 = -1.5078125;
+/// `RendererLivingEntity.getDeathMaxRotation`: 90 graus (o tombo da morte e o giro do jogador deitado).
+pub const DEATH_MAX_ROTATION: f32 = 90.0;
+/// `RendererLivingEntity.rotateCorpse`: o tombo dura `deathTime / 20 * 1.6` (raiz, até 1).
+const DEATH_FALL_TICKS: f32 = 20.0;
+const DEATH_FALL_SPEED: f32 = 1.6;
+
+/// `RendererLivingEntity.rotateCorpse`, a inclinação da morte em graus: `f = (deathTime + partial - 1) / 20 * 1.6`,
+/// `f = sqrt(f)`, no máximo 1, vezes `getDeathMaxRotation`. Zero com `deathTime` 0.
+pub fn death_tilt(death_time: i32, partial: f32) -> f32 {
+    if death_time <= 0 {
+        return 0.0;
+    }
+    let f = ((death_time as f32 + partial - 1.0) / DEATH_FALL_TICKS * DEATH_FALL_SPEED).max(0.0).sqrt();
+    f.min(1.0) * DEATH_MAX_ROTATION
 }
 
 #[cfg(test)]
@@ -689,7 +710,7 @@ mod tests {
             (0x7E, Anim { held_right: 3, ..b }, false),
             (0x42, Anim { aimed_bow: true, held_right: 1, ..b }, false),
             (0x7F, Anim { child: true, limb_swing: 9.0, limb_amount: 1.0, age: 33.3, head_yaw: 70.0, head_pitch: -80.0, ..b }, false),
-            (0x7F, Anim { sneak: true, swing: 0.3, ..b }, true),
+            (0x7F, Anim { sneak: true, legacy_sneak: true, swing: 0.3, ..b }, true),
             (0x7F, b, false),
         ]
     }

@@ -1,0 +1,29 @@
+{
+  "escala": 0.5,
+  "sombra": 0.35,
+  "pecas": [
+    {"nome": "corpo", "visual": "bloco:minecraft:red_terracotta", "centro": [0.0, 0.3, 0.06], "tamanho": [0.5, 0.24, 0.4]},
+    {"nome": "concha_base", "visual": "bloco:minecraft:cyan_terracotta", "centro": [0.0, 0.46, -0.16], "tamanho": [0.62, 0.32, 0.58], "pivo": [0.0, 0.3, -0.16], "grupo": "concha"},
+    {"nome": "concha_meio", "visual": "bloco:minecraft:light_blue_terracotta", "centro": [0.045, 0.735, -0.245], "tamanho": [0.46, 0.23, 0.42], "rot": [-5.0, 28.0, 3.0], "pivo": [0.0, 0.3, -0.16], "grupo": "concha"},
+    {"nome": "concha_topo", "visual": "bloco:minecraft:white_terracotta", "centro": [0.085, 0.935, -0.32], "tamanho": [0.29, 0.17, 0.27], "rot": [-9.0, 56.0, 5.0], "pivo": [0.0, 0.3, -0.16], "grupo": "concha"},
+    {"nome": "faixa_neon", "visual": "bloco:minecraft:pink_concrete", "centro": [0.0, 0.335, -0.16], "tamanho": [0.644, 0.036, 0.604], "pivo": [0.0, 0.3, -0.16], "brilho": 15, "grupo": "concha"},
+    {"nome": "chamine", "visual": "bloco:minecraft:bricks", "centro": [-0.0253, 1.0779, -0.3055], "tamanho": [0.08, 0.15, 0.08], "rot": [-9.0, 56.0, 5.0], "pivo": [0.0, 0.3, -0.16], "grupo": "concha"},
+    {"nome": "janela_e", "visual": "bloco:minecraft:ochre_froglight", "centro": [0.316, 0.475, -0.21], "tamanho": [0.016, 0.14, 0.14], "pivo": [0.0, 0.3, -0.16], "brilho": 15, "grupo": "janela"},
+    {"nome": "janela_d", "visual": "bloco:minecraft:ochre_froglight", "centro": [-0.1537, 0.7294, -0.1161], "tamanho": [0.016, 0.12, 0.12], "rot": [-5.0, 28.0, 3.0], "pivo": [0.0, 0.3, -0.16], "brilho": 15, "grupo": "janela"},
+    {"nome": "pedunculo_e", "visual": "bloco:minecraft:red_terracotta", "centro": [0.1, 0.56, 0.2], "tamanho": [0.05, 0.28, 0.05], "pivo": [0.1, 0.42, 0.2], "grupo": "olho"},
+    {"nome": "pedunculo_d", "visual": "bloco:minecraft:red_terracotta", "centro": [-0.1, 0.56, 0.2], "tamanho": [0.05, 0.28, 0.05], "pivo": [-0.1, 0.42, 0.2], "grupo": "olho"},
+    {"nome": "olho_e", "visual": "bloco:minecraft:black_concrete", "centro": [0.1, 0.76, 0.2], "tamanho": [0.13, 0.13, 0.13], "pivo": [0.1, 0.42, 0.2], "grupo": "olho"},
+    {"nome": "olho_d", "visual": "bloco:minecraft:black_concrete", "centro": [-0.1, 0.76, 0.2], "tamanho": [0.13, 0.13, 0.13], "pivo": [-0.1, 0.42, 0.2], "grupo": "olho"},
+    {"nome": "braco_e", "visual": "bloco:minecraft:red_terracotta", "centro": [0.2, 0.22, 0.405], "tamanho": [0.2, 0.15, 0.3], "pivo": [0.17, 0.24, 0.25], "grupo": "pinca"},
+    {"nome": "braco_d", "visual": "bloco:minecraft:red_terracotta", "centro": [-0.19, 0.21, 0.375], "tamanho": [0.15, 0.11, 0.24], "pivo": [-0.16, 0.23, 0.25], "grupo": "pinca"},
+    {"nome": "garra_e", "visual": "bloco:minecraft:red_concrete", "centro": [0.2, 0.3385, 0.465], "tamanho": [0.17, 0.075, 0.24], "pivo": [0.2, 0.295, 0.345], "brilho": 10, "grupo": "pinca"},
+    {"nome": "garra_d", "visual": "bloco:minecraft:red_concrete", "centro": [-0.19, 0.301, 0.41], "tamanho": [0.125, 0.06, 0.19], "pivo": [-0.19, 0.265, 0.315], "brilho": 10, "grupo": "pinca"},
+    {"nome": "perna_e1", "visual": "bloco:minecraft:red_terracotta", "centro": [0.3195, 0.1313, 0.2228], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, -32.0, -50.0], "pivo": [0.235, 0.25, 0.17], "grupo": "perna"},
+    {"nome": "perna_e2", "visual": "bloco:minecraft:red_terracotta", "centro": [0.3344, 0.1313, 0.0619], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, -4.0, -50.0], "pivo": [0.235, 0.25, 0.055], "grupo": "perna"},
+    {"nome": "perna_e3", "visual": "bloco:minecraft:red_terracotta", "centro": [0.3245, 0.1313, -0.1037], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, 26.0, -50.0], "pivo": [0.235, 0.25, -0.06], "grupo": "perna"},
+    {"nome": "perna_d1", "visual": "bloco:minecraft:red_terracotta", "centro": [-0.3195, 0.1313, 0.2228], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, 32.0, 50.0], "pivo": [-0.235, 0.25, 0.17], "grupo": "perna"},
+    {"nome": "perna_d2", "visual": "bloco:minecraft:red_terracotta", "centro": [-0.3344, 0.1313, 0.0619], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, 4.0, 50.0], "pivo": [-0.235, 0.25, 0.055], "grupo": "perna"},
+    {"nome": "perna_d3", "visual": "bloco:minecraft:red_terracotta", "centro": [-0.3245, 0.1313, -0.1037], "tamanho": [0.31, 0.06, 0.06], "rot": [0.0, -26.0, 50.0], "pivo": [-0.235, 0.25, -0.06], "grupo": "perna"},
+    {"nome": "tesouro", "visual": "item:minecraft:gold_nugget", "centro": [0.0, 0.12, 0.62], "tamanho": [0.3, 0.3, 0.3]}
+  ]
+}

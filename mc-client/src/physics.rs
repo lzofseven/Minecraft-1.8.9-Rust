@@ -12,6 +12,16 @@ use mc_world::World;
 use crate::block_physics::{BLOCKS, MATERIALS, M_LAVA, M_WATER};
 use crate::mth;
 
+/// `EntityPlayer.getEyeHeight`: 1,62 em pé, 0,08 a menos agachado.
+pub const EYE_HEIGHT: f32 = 1.62;
+pub const SNEAK_EYE_DROP: f32 = 0.08;
+
+/// `Entity.moveEntity`: `distanceWalkedModified = (float) (distanceWalkedModified + MathHelper.sqrt_double(dx² + dz²)
+/// * 0.6)`, com a raiz arredondada para float como o `sqrt_double`.
+fn walked_after(walked: f32, dx: f64, dz: f64) -> f32 {
+    (walked as f64 + (dx * dx + dz * dz).sqrt() as f32 as f64 * 0.6) as f32
+}
+
 /// `AxisAlignedBB`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bb {
@@ -292,6 +302,8 @@ pub struct Player {
     pub prev_camera_pitch: f32,
     pub distance_walked: f32,
     pub prev_distance_walked: f32,
+    /// `mod_animacoes` balanço agachado (OverflowAnimations `sneakBobbing V1_21_2`).
+    pub sneak_bobbing: bool,
     pub limb_swing: f32,
     pub limb_swing_amount: f32,
     pub prev_limb_swing_amount: f32,
@@ -309,6 +321,9 @@ pub struct Player {
     /// Montaria (S1B) e o ponto do assento dela neste tick.
     pub riding: Option<i32>,
     pub mount: Option<DVec3>,
+    /// A cama do S0A (`sleeping`, `playerLocation`, `renderOffset`): deitado, a caixa é 0,2 x 0,2, o olho fica a 0,2,
+    /// a entrada não move (`isMovementBlocked`) e a câmera deita (`orientCamera`).
+    pub sleep: crate::cama::Sleep,
     move_strafing: f32,
     move_forward: f32,
     // Estado já informado ao servidor (`onUpdateWalkingPlayer`).
@@ -380,6 +395,7 @@ impl Default for Player {
             prev_camera_pitch: 0.0,
             distance_walked: 0.0,
             prev_distance_walked: 0.0,
+            sneak_bobbing: false,
             limb_swing: 0.0,
             limb_swing_amount: 0.0,
             prev_limb_swing_amount: 0.0,
@@ -396,6 +412,7 @@ impl Default for Player {
             ticks_existed: 0,
             riding: None,
             mount: None,
+            sleep: Default::default(),
             move_strafing: 0.0,
             move_forward: 0.0,
             server_sprint: false,
@@ -603,6 +620,29 @@ pub fn box_in_water(w: &World, bb: &Bb) -> bool {
     false
 }
 
+/// `World.isAABBInMaterial(bb, Material.water)`: alguma água cuja superfície (`y + 1 - nível / 8`, cheia
+/// com nível 8 ou mais) chega ao fundo da caixa.
+pub fn aabb_in_water(w: &World, bb: &Bb) -> bool {
+    let (x0, x1) = (mth::floor(bb.min.x), mth::floor(bb.max.x + 1.0));
+    let (y0, y1) = (mth::floor(bb.min.y), mth::floor(bb.max.y + 1.0));
+    let (z0, z1) = (mth::floor(bb.min.z), mth::floor(bb.max.z + 1.0));
+    for x in x0..x1 {
+        for y in y0..y1 {
+            for z in z0..z1 {
+                let st = state_at(w, x, y, z);
+                if material((st >> 4) as usize) == M_WATER {
+                    let level = (st & 15) as i32;
+                    let top = if level < 8 { (y + 1) as f64 - level as f64 / 8.0 } else { (y + 1) as f64 };
+                    if top >= bb.min.y {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn material_in_bb(w: &World, bb: &Bb, mat: u8) -> bool {
     let (x0, x1) = (mth::floor(bb.min.x), mth::floor(bb.max.x + 1.0));
     let (y0, y1) = (mth::floor(bb.min.y), mth::floor(bb.max.y + 1.0));
@@ -639,22 +679,65 @@ fn fence_like(id: usize) -> bool {
 }
 
 impl Player {
-    /// `getEyeHeight`: 1.62F, menos 0.08F agachado.
+    /// `getEyeHeight`: 1.62F (0,2 dormindo), menos 0.08F agachado.
     pub fn eye_height(&self) -> f64 {
-        let mut f = 1.62f32;
+        let mut f = if self.sleep.sleeping { crate::cama::SLEEP_EYE_HEIGHT } else { EYE_HEIGHT };
         if self.sneaking {
-            f -= 0.08;
+            f -= SNEAK_EYE_DROP;
         }
         f as f64
     }
 
     /// `setPosition`: refaz a caixa em volta dos pés.
     pub fn set_position(&mut self, p: DVec3) {
+        let (w, h) = self.size();
+        let hw = w / 2.0;
         self.pos = p;
-        self.bb = Bb {
-            min: DVec3::new(p.x - HALF_WIDTH, p.y, p.z - HALF_WIDTH),
-            max: DVec3::new(p.x + HALF_WIDTH, p.y + HEIGHT, p.z + HALF_WIDTH),
-        };
+        self.bb = Bb { min: DVec3::new(p.x - hw, p.y, p.z - hw), max: DVec3::new(p.x + hw, p.y + h, p.z + hw) };
+    }
+
+    /// `width` e `height`: 0,6 x 1,8, ou o `setSize(0.2F, 0.2F)` do `trySleep` até o `wakeUpPlayer`.
+    pub fn size(&self) -> (f64, f64) {
+        if self.sleep.sleeping {
+            let (w, h) = crate::cama::SMALL_PLAYER_SIZE;
+            (w as f64, h as f64)
+        } else {
+            (HALF_WIDTH * 2.0, HEIGHT)
+        }
+    }
+
+    /// `Entity.setSize` no cliente: a caixa nova parte do canto mínimo da antiga (só o `setPosition` a centraliza).
+    fn resize_bb(&mut self) {
+        let (w, h) = self.size();
+        let min = self.bb.min;
+        self.bb = Bb { min, max: min + DVec3::new(w, h, w) };
+    }
+
+    /// `EntityPlayer.trySleep` no cliente (S0A do próprio jogador): `setSize(0.2F, 0.2F)`, a posição na cama (ou no
+    /// centro do bloco, sem cama), o renderOffset e o movimento zerado. Quem chama desmonta antes (`mountEntity(null)`).
+    pub fn try_sleep(&mut self, w: &World, bed: (i32, i32, i32)) {
+        let p = self.sleep.try_sleep(w, bed);
+        self.resize_bb();
+        self.set_position(p);
+        self.vel = DVec3::ZERO;
+    }
+
+    /// `wakeUpPlayer(false, false, false)` pela animação 2: `setSize(0.6F, 1.8F)` e, se a cama ainda está lá, de pé
+    /// ao lado dela (sem cama a caixa só cresce a partir do canto, como no Java; o S08 do servidor acerta depois).
+    /// Desvio aceito do Java: acordado, a animação 2 não mexe na posição, e o `playerLocation` é esquecido ao
+    /// acordar (uma animação 2 repetida não leva o jogador de volta para a cama antiga, o que o anticheat puxaria).
+    pub fn wake_up(&mut self, w: &World, t: &BlockTable) {
+        if !self.sleep.sleeping {
+            self.sleep.bed = None;
+            return;
+        }
+        let p = self.sleep.wake(w, t);
+        self.sleep.bed = None;
+        self.resize_bb();
+        // Sem cama, o `posX/Y/Z` fica: o próximo `moveEntity` o tira da caixa nova.
+        if let Some(p) = p {
+            self.set_position(p);
+        }
     }
 
     /// Teleporte do servidor (S08): posição, giro e "anterior" iguais.
@@ -671,8 +754,9 @@ impl Player {
         self.pos = DVec3::new((self.bb.min.x + self.bb.max.x) / 2.0, self.bb.min.y, (self.bb.min.z + self.bb.max.z) / 2.0);
     }
 
-    fn is_sneaking(&self) -> bool {
-        self.input.sneak
+    /// `EntityPlayerSP.isSneaking`: a tecla, menos dormindo.
+    pub fn is_sneaking(&self) -> bool {
+        self.input.sneak && !self.sleep.sleeping
     }
 
     /// `setSprinting` do `EntityPlayerSP` (+ o modificador de atributo do `EntityLivingBase`).
@@ -680,6 +764,16 @@ impl Player {
         self.sprinting = on;
         self.speed.set_sprint(on);
         self.sprinting_ticks_left = if on { 600 } else { 0 };
+    }
+
+    /// O freio do golpe correndo (`attackTargetEntityWithCurrentItem` com `i > 0`): 0,6 na velocidade horizontal e a
+    /// corrida desligada. Só acontece quando o golpe tem efeito no cliente (`generic.attackDamage` ou o bônus de
+    /// encantamento acima de 0): um servidor que zera o atributo no S20 faz o Java não frear, e o anticheat dele conta
+    /// com isso.
+    pub fn freio_do_golpe(&mut self) {
+        self.vel.x *= 0.6;
+        self.vel.z *= 0.6;
+        self.set_sprinting(false);
     }
 
     pub fn is_using_item(&self) -> bool {
@@ -769,6 +863,10 @@ impl Player {
     /// (`ChunkProviderClient.chunkExists`): sem a coluna o jogador cai a -0,1 e manda o C03 normalmente.
     pub fn tick(&mut self, w: &World, t: &BlockTable, keys: &Keys) -> TickOut {
         let mut out = TickOut::default();
+        // EntityPlayerSP.onUpdate só simula e envia movimento com a coluna do jogador carregada.
+        if !w.is_loaded(mth::floor(self.pos.x), mth::floor(self.pos.z)) {
+            return out;
+        }
         if self.riding.is_some() {
             // Entity.updateRidden: zera o movimento antes do onUpdate.
             self.vel = DVec3::ZERO;
@@ -802,13 +900,16 @@ impl Player {
 
         self.on_living_update_sp(w, t, keys, &mut out);
         self.after_living_update();
+        // Fim do EntityPlayer.onUpdate: o chasingPos (a capa). Fica dentro do `isBlockLoaded` do EntityPlayerSP: com a
+        // coluna ainda não carregada (logo depois de um teleporte) ele para junto com a posição.
+        chase(&mut self.prev_chasing, &mut self.chasing, self.pos);
         if self.riding.is_some() {
             // EntityPlayerSP.onUpdate montado: C05 e C0C (o servidor desmonta com o agachar do C0C).
             out.movement = Some(MovePacket::Look);
             out.steer = Some((self.move_strafing, self.move_forward, self.input.jump, self.input.sneak));
             if let Some(m) = self.mount {
-                // updateRiderPosition: assento + `EntityPlayer.getYOffset()` (-0.35).
-                self.set_position(m + DVec3::new(0.0, -0.35, 0.0));
+                // updateRiderPosition: assento + `EntityPlayer.getYOffset()`.
+                self.set_position(m + DVec3::new(0.0, crate::entities::PLAYER_Y_OFFSET, 0.0));
             }
         } else {
             out.movement = Some(self.walking_packets(&mut out.actions));
@@ -882,8 +983,9 @@ impl Player {
         let f = 0.8f32;
         let was_forward = self.input.forward >= f;
         self.input.update(keys);
-        self.sneaking = self.input.sneak;
-        if self.is_using_item() {
+        self.sneaking = self.is_sneaking();
+        // `isUsingItem() && !isRiding()`: montado, comer ou defender não freia a entrada.
+        if self.is_using_item() && self.riding.is_none() {
             self.input.strafe *= 0.2;
             self.input.forward *= 0.2;
             self.sprint_toggle_timer = 0;
@@ -1010,7 +1112,8 @@ impl Player {
             }
         }
         let (mut strafe, mut forward, mut jumping) = (0.0f32, 0.0f32, false);
-        if self.health > 0.0 {
+        // `isMovementBlocked`: morto ou dormindo, a entrada não chega ao movimento.
+        if self.health > 0.0 && !self.sleep.sleeping {
             // EntityPlayer.updateEntityActionState
             self.update_arm_swing();
             // EntityPlayerSP.updateEntityActionState
@@ -1363,7 +1466,10 @@ impl Player {
                 self.vel.y = 0.0;
             }
         }
-        if !edge {
+        // `if (canTriggerWalking() && !flag && ridingEntity == null)`: o `EntityPlayer.canTriggerWalking` é
+        // `!capabilities.isFlying`, então voando a distância andada (o balanço da capa e da câmera) fica parada.
+        let walks = !self.flying;
+        if walks && !edge {
             if self.on_ground && block == 165 && self.vel.y.abs() < 0.1 && !self.is_sneaking() {
                 // BlockSlime.onEntityCollidedWithBlock (andando por cima).
                 let k = 0.4 + self.vel.y.abs() * 0.2;
@@ -1371,7 +1477,12 @@ impl Player {
                 self.vel.z *= k;
             }
             let (ddx, ddz) = (self.pos.x - before.x, self.pos.z - before.z);
-            self.distance_walked = (self.distance_walked as f64 + (ddx * ddx + ddz * ddz).sqrt() * 0.6) as f32;
+            self.distance_walked = walked_after(self.distance_walked, ddx, ddz);
+        } else if walks && self.sneak_bobbing {
+            // OverflowAnimations `sneakBobbing V1_21_2` (`MixinEntity_SneakBobbing`): agachado no chão a distância
+            // andada (e o balanço da câmera) continua; passos, som e colisões seguem pulados como no vanilla.
+            let (ddx, ddz) = (self.pos.x - before.x, self.pos.z - before.z);
+            self.distance_walked = walked_after(self.distance_walked, ddx, ddz);
         }
         self.do_block_collisions(w);
     }
@@ -1504,7 +1615,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `EntityPlayer.onUpdate` depois do `super.onUpdate`: o `chasingPos` anda 1/4 até a posição e pula para ela
 /// quando fica a mais de 10 blocos em algum eixo.

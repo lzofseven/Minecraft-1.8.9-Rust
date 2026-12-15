@@ -1,0 +1,1146 @@
+# Gerado por scripts/gen_potions/gen.sh: ItemPotion.getItemStackDisplayName e addInformation do
+# jogo original em en_US. "lang" = linha do en_US.lang; "dano"/"custom" abrem um caso; "nome" e "dica" são a saída.
+lang item.potion.name=Potion
+lang item.emptyPotion.name=Water Bottle
+lang potion.effects.whenDrank=When Applied:
+lang potion.empty=No Effects
+lang potion.moveSpeed=Speed
+lang potion.moveSlowdown=Slowness
+lang potion.digSpeed=Haste
+lang potion.digSlowDown=Mining Fatigue
+lang potion.damageBoost=Strength
+lang potion.heal=Instant Health
+lang potion.harm=Instant Damage
+lang potion.jump=Jump Boost
+lang potion.confusion=Nausea
+lang potion.regeneration=Regeneration
+lang potion.resistance=Resistance
+lang potion.fireResistance=Fire Resistance
+lang potion.waterBreathing=Water Breathing
+lang potion.invisibility=Invisibility
+lang potion.blindness=Blindness
+lang potion.nightVision=Night Vision
+lang potion.hunger=Hunger
+lang potion.weakness=Weakness
+lang potion.poison=Poison
+lang potion.wither=Wither
+lang potion.healthBoost=Health Boost
+lang potion.absorption=Absorption
+lang potion.saturation=Saturation
+lang potion.moveSpeed.postfix=Potion of Swiftness
+lang potion.moveSlowdown.postfix=Potion of Slowness
+lang potion.digSpeed.postfix=Potion of Haste
+lang potion.digSlowDown.postfix=Potion of Dullness
+lang potion.damageBoost.postfix=Potion of Strength
+lang potion.weakness.postfix=Potion of Weakness
+lang potion.heal.postfix=Potion of Healing
+lang potion.harm.postfix=Potion of Harming
+lang potion.jump.postfix=Potion of Leaping
+lang potion.confusion.postfix=Potion of Nausea
+lang potion.regeneration.postfix=Potion of Regeneration
+lang potion.resistance.postfix=Potion of Resistance
+lang potion.fireResistance.postfix=Potion of Fire Resistance
+lang potion.waterBreathing.postfix=Potion of Water Breathing
+lang potion.invisibility.postfix=Potion of Invisibility
+lang potion.blindness.postfix=Potion of Blindness
+lang potion.nightVision.postfix=Potion of Night Vision
+lang potion.hunger.postfix=Potion of Hunger
+lang potion.poison.postfix=Potion of Poison
+lang potion.wither.postfix=Potion of Decay
+lang potion.healthBoost.postfix=Potion of Health Boost
+lang potion.absorption.postfix=Potion of Absorption
+lang potion.saturation.postfix=Potion of Saturation
+lang potion.potency.0=
+lang potion.potency.1=II
+lang potion.potency.2=III
+lang potion.potency.3=IV
+lang potion.prefix.grenade=Splash
+lang potion.prefix.mundane=Mundane
+lang potion.prefix.uninteresting=Uninteresting
+lang potion.prefix.bland=Bland
+lang potion.prefix.clear=Clear
+lang potion.prefix.milky=Milky
+lang potion.prefix.diffuse=Diffuse
+lang potion.prefix.artless=Artless
+lang potion.prefix.thin=Thin
+lang potion.prefix.awkward=Awkward
+lang potion.prefix.flat=Flat
+lang potion.prefix.bulky=Bulky
+lang potion.prefix.bungling=Bungling
+lang potion.prefix.buttered=Buttered
+lang potion.prefix.smooth=Smooth
+lang potion.prefix.suave=Suave
+lang potion.prefix.debonair=Debonair
+lang potion.prefix.thick=Thick
+lang potion.prefix.elegant=Elegant
+lang potion.prefix.fancy=Fancy
+lang potion.prefix.charming=Charming
+lang potion.prefix.dashing=Dashing
+lang potion.prefix.refined=Refined
+lang potion.prefix.cordial=Cordial
+lang potion.prefix.sparkling=Sparkling
+lang potion.prefix.potent=Potent
+lang potion.prefix.foul=Foul
+lang potion.prefix.odorless=Odorless
+lang potion.prefix.rank=Rank
+lang potion.prefix.harsh=Harsh
+lang potion.prefix.acrid=Acrid
+lang potion.prefix.gross=Gross
+lang potion.prefix.stinky=Stinky
+lang attribute.modifier.plus.0=+%d %s
+lang attribute.modifier.plus.1=+%d%% %s
+lang attribute.modifier.plus.2=+%d%% %s
+lang attribute.modifier.take.0=-%d %s
+lang attribute.modifier.take.1=-%d%% %s
+lang attribute.modifier.take.2=-%d%% %s
+lang attribute.name.horse.jumpStrength=Horse Jump Strength
+lang attribute.name.zombie.spawnReinforcements=Zombie Reinforcements
+lang attribute.name.generic.maxHealth=Max Health
+lang attribute.name.generic.followRange=Mob Follow Range
+lang attribute.name.generic.knockbackResistance=Knockback Resistance
+lang attribute.name.generic.movementSpeed=Speed
+lang attribute.name.generic.attackDamage=Attack Damage
+dano 0
+nome Water Bottle
+dano 1
+nome Potion of Regeneration
+dica §7Regeneration (0:45)
+dano 2
+nome Potion of Swiftness
+dica §7Speed (3:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 3
+nome Potion of Fire Resistance
+dica §7Fire Resistance (3:00)
+dano 4
+nome Potion of Poison
+dica §cPoison (0:45)
+dano 5
+nome Potion of Healing
+dica §7Instant Health
+dano 6
+nome Potion of Night Vision
+dica §7Night Vision (3:00)
+dano 7
+nome Clear Potion
+dica §7No Effects
+dano 8
+nome Potion of Weakness
+dica §cWeakness (1:30)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 9
+nome Potion of Strength
+dica §7Strength (3:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 10
+nome Potion of Slowness
+dica §cSlowness (1:30)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 11
+nome Potion of Leaping
+dica §7Jump Boost (3:00)
+dano 12
+nome Potion of Harming
+dica §cInstant Damage
+dano 13
+nome Potion of Water Breathing
+dica §7Water Breathing (3:00)
+dano 14
+nome Potion of Invisibility
+dica §7Invisibility (3:00)
+dano 15
+nome Thin Potion
+dica §7No Effects
+dano 16
+nome Awkward Potion
+dica §7No Effects
+dano 17
+nome Potion of Regeneration
+dica §7Regeneration (0:45)
+dano 18
+nome Potion of Swiftness
+dica §7Speed (3:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 19
+nome Potion of Fire Resistance
+dica §7Fire Resistance (3:00)
+dano 20
+nome Potion of Poison
+dica §cPoison (0:45)
+dano 21
+nome Potion of Healing
+dica §7Instant Health
+dano 22
+nome Potion of Night Vision
+dica §7Night Vision (3:00)
+dano 23
+nome Bungling Potion
+dica §7No Effects
+dano 24
+nome Potion of Weakness
+dica §cWeakness (1:30)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 25
+nome Potion of Strength
+dica §7Strength (3:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 26
+nome Potion of Slowness
+dica §cSlowness (1:30)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 27
+nome Potion of Leaping
+dica §7Jump Boost (3:00)
+dano 28
+nome Potion of Harming
+dica §cInstant Damage
+dano 29
+nome Potion of Water Breathing
+dica §7Water Breathing (3:00)
+dano 30
+nome Potion of Invisibility
+dica §7Invisibility (3:00)
+dano 31
+nome Debonair Potion
+dica §7No Effects
+dano 32
+nome Thick Potion
+dica §7No Effects
+dano 33
+nome Potion of Regeneration
+dica §7Regeneration II (0:22)
+dano 34
+nome Potion of Swiftness
+dica §7Speed II (1:30)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 35
+nome Potion of Fire Resistance
+dica §7Fire Resistance (3:00)
+dano 36
+nome Potion of Poison
+dica §cPoison II (0:22)
+dano 37
+nome Potion of Healing
+dica §7Instant Health II
+dano 38
+nome Potion of Night Vision
+dica §7Night Vision (3:00)
+dano 39
+nome Charming Potion
+dica §7No Effects
+dano 40
+nome Potion of Weakness
+dica §cWeakness (1:30)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 41
+nome Potion of Strength
+dica §7Strength II (1:30)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 42
+nome Potion of Slowness
+dica §cSlowness (1:30)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 43
+nome Potion of Leaping
+dica §7Jump Boost II (1:30)
+dano 44
+nome Potion of Harming
+dica §cInstant Damage II
+dano 45
+nome Potion of Water Breathing
+dica §7Water Breathing (3:00)
+dano 46
+nome Potion of Invisibility
+dica §7Invisibility (3:00)
+dano 47
+nome Sparkling Potion
+dica §7No Effects
+dano 48
+nome Potent Potion
+dica §7No Effects
+dano 49
+nome Potion of Regeneration
+dica §7Regeneration II (0:22)
+dano 50
+nome Potion of Swiftness
+dica §7Speed II (1:30)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 51
+nome Potion of Fire Resistance
+dica §7Fire Resistance (3:00)
+dano 52
+nome Potion of Poison
+dica §cPoison II (0:22)
+dano 53
+nome Potion of Healing
+dica §7Instant Health II
+dano 54
+nome Potion of Night Vision
+dica §7Night Vision (3:00)
+dano 55
+nome Rank Potion
+dica §7No Effects
+dano 56
+nome Potion of Weakness
+dica §cWeakness (1:30)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 57
+nome Potion of Strength
+dica §7Strength II (1:30)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 58
+nome Potion of Slowness
+dica §cSlowness (1:30)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 59
+nome Potion of Leaping
+dica §7Jump Boost II (1:30)
+dano 60
+nome Potion of Harming
+dica §cInstant Damage II
+dano 61
+nome Potion of Water Breathing
+dica §7Water Breathing (3:00)
+dano 62
+nome Potion of Invisibility
+dica §7Invisibility (3:00)
+dano 63
+nome Stinky Potion
+dica §7No Effects
+dano 64
+nome Mundane Potion
+dica §7No Effects
+dano 65
+nome Potion of Regeneration
+dica §7Regeneration (2:00)
+dano 66
+nome Potion of Swiftness
+dica §7Speed (8:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 67
+nome Potion of Fire Resistance
+dica §7Fire Resistance (8:00)
+dano 68
+nome Potion of Poison
+dica §cPoison (2:00)
+dano 69
+nome Potion of Healing
+dica §7Instant Health
+dano 70
+nome Potion of Night Vision
+dica §7Night Vision (8:00)
+dano 71
+nome Clear Potion
+dica §7No Effects
+dano 72
+nome Potion of Weakness
+dica §cWeakness (4:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 73
+nome Potion of Strength
+dica §7Strength (8:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 74
+nome Potion of Slowness
+dica §cSlowness (4:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 75
+nome Potion of Leaping
+dica §7Jump Boost (8:00)
+dano 76
+nome Potion of Harming
+dica §cInstant Damage
+dano 77
+nome Potion of Water Breathing
+dica §7Water Breathing (8:00)
+dano 78
+nome Potion of Invisibility
+dica §7Invisibility (8:00)
+dano 79
+nome Thin Potion
+dica §7No Effects
+dano 80
+nome Awkward Potion
+dica §7No Effects
+dano 81
+nome Potion of Regeneration
+dica §7Regeneration (2:00)
+dano 82
+nome Potion of Swiftness
+dica §7Speed (8:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 83
+nome Potion of Fire Resistance
+dica §7Fire Resistance (8:00)
+dano 84
+nome Potion of Poison
+dica §cPoison (2:00)
+dano 85
+nome Potion of Healing
+dica §7Instant Health
+dano 86
+nome Potion of Night Vision
+dica §7Night Vision (8:00)
+dano 87
+nome Bungling Potion
+dica §7No Effects
+dano 88
+nome Potion of Weakness
+dica §cWeakness (4:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 89
+nome Potion of Strength
+dica §7Strength (8:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 90
+nome Potion of Slowness
+dica §cSlowness (4:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 91
+nome Potion of Leaping
+dica §7Jump Boost (8:00)
+dano 92
+nome Potion of Harming
+dica §cInstant Damage
+dano 93
+nome Potion of Water Breathing
+dica §7Water Breathing (8:00)
+dano 94
+nome Potion of Invisibility
+dica §7Invisibility (8:00)
+dano 95
+nome Debonair Potion
+dica §7No Effects
+dano 96
+nome Thick Potion
+dica §7No Effects
+dano 97
+nome Potion of Regeneration
+dica §7Regeneration II (1:00)
+dano 98
+nome Potion of Swiftness
+dica §7Speed II (4:00)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 99
+nome Potion of Fire Resistance
+dica §7Fire Resistance (8:00)
+dano 100
+nome Potion of Poison
+dica §cPoison II (1:00)
+dano 101
+nome Potion of Healing
+dica §7Instant Health II
+dano 102
+nome Potion of Night Vision
+dica §7Night Vision (8:00)
+dano 103
+nome Charming Potion
+dica §7No Effects
+dano 104
+nome Potion of Weakness
+dica §cWeakness (4:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 105
+nome Potion of Strength
+dica §7Strength II (4:00)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 106
+nome Potion of Slowness
+dica §cSlowness (4:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 107
+nome Potion of Leaping
+dica §7Jump Boost II (4:00)
+dano 108
+nome Potion of Harming
+dica §cInstant Damage II
+dano 109
+nome Potion of Water Breathing
+dica §7Water Breathing (8:00)
+dano 110
+nome Potion of Invisibility
+dica §7Invisibility (8:00)
+dano 111
+nome Sparkling Potion
+dica §7No Effects
+dano 112
+nome Potent Potion
+dica §7No Effects
+dano 113
+nome Potion of Regeneration
+dica §7Regeneration II (1:00)
+dano 114
+nome Potion of Swiftness
+dica §7Speed II (4:00)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 115
+nome Potion of Fire Resistance
+dica §7Fire Resistance (8:00)
+dano 116
+nome Potion of Poison
+dica §cPoison II (1:00)
+dano 117
+nome Potion of Healing
+dica §7Instant Health II
+dano 118
+nome Potion of Night Vision
+dica §7Night Vision (8:00)
+dano 119
+nome Rank Potion
+dica §7No Effects
+dano 120
+nome Potion of Weakness
+dica §cWeakness (4:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 121
+nome Potion of Strength
+dica §7Strength II (4:00)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 122
+nome Potion of Slowness
+dica §cSlowness (4:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 123
+nome Potion of Leaping
+dica §7Jump Boost II (4:00)
+dano 124
+nome Potion of Harming
+dica §cInstant Damage II
+dano 125
+nome Potion of Water Breathing
+dica §7Water Breathing (8:00)
+dano 126
+nome Potion of Invisibility
+dica §7Invisibility (8:00)
+dano 127
+nome Stinky Potion
+dica §7No Effects
+dano 16384
+nome Mundane Potion
+dica §7No Effects
+dano 16385
+nome Splash Potion of Regeneration
+dica §7Regeneration (0:33)
+dano 16386
+nome Splash Potion of Swiftness
+dica §7Speed (2:15)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 16387
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (2:15)
+dano 16388
+nome Splash Potion of Poison
+dica §cPoison (0:33)
+dano 16389
+nome Splash Potion of Healing
+dica §7Instant Health
+dano 16390
+nome Splash Potion of Night Vision
+dica §7Night Vision (2:15)
+dano 16391
+nome Clear Potion
+dica §7No Effects
+dano 16392
+nome Splash Potion of Weakness
+dica §cWeakness (1:07)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16393
+nome Splash Potion of Strength
+dica §7Strength (2:15)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 16394
+nome Splash Potion of Slowness
+dica §cSlowness (1:07)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16395
+nome Splash Potion of Leaping
+dica §7Jump Boost (2:15)
+dano 16396
+nome Splash Potion of Harming
+dica §cInstant Damage
+dano 16397
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (2:15)
+dano 16398
+nome Splash Potion of Invisibility
+dica §7Invisibility (2:15)
+dano 16399
+nome Thin Potion
+dica §7No Effects
+dano 16400
+nome Awkward Potion
+dica §7No Effects
+dano 16401
+nome Splash Potion of Regeneration
+dica §7Regeneration (0:33)
+dano 16402
+nome Splash Potion of Swiftness
+dica §7Speed (2:15)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 16403
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (2:15)
+dano 16404
+nome Splash Potion of Poison
+dica §cPoison (0:33)
+dano 16405
+nome Splash Potion of Healing
+dica §7Instant Health
+dano 16406
+nome Splash Potion of Night Vision
+dica §7Night Vision (2:15)
+dano 16407
+nome Bungling Potion
+dica §7No Effects
+dano 16408
+nome Splash Potion of Weakness
+dica §cWeakness (1:07)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16409
+nome Splash Potion of Strength
+dica §7Strength (2:15)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 16410
+nome Splash Potion of Slowness
+dica §cSlowness (1:07)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16411
+nome Splash Potion of Leaping
+dica §7Jump Boost (2:15)
+dano 16412
+nome Splash Potion of Harming
+dica §cInstant Damage
+dano 16413
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (2:15)
+dano 16414
+nome Splash Potion of Invisibility
+dica §7Invisibility (2:15)
+dano 16415
+nome Debonair Potion
+dica §7No Effects
+dano 16416
+nome Thick Potion
+dica §7No Effects
+dano 16417
+nome Splash Potion of Regeneration
+dica §7Regeneration II (0:16)
+dano 16418
+nome Splash Potion of Swiftness
+dica §7Speed II (1:07)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 16419
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (2:15)
+dano 16420
+nome Splash Potion of Poison
+dica §cPoison II (0:16)
+dano 16421
+nome Splash Potion of Healing
+dica §7Instant Health II
+dano 16422
+nome Splash Potion of Night Vision
+dica §7Night Vision (2:15)
+dano 16423
+nome Charming Potion
+dica §7No Effects
+dano 16424
+nome Splash Potion of Weakness
+dica §cWeakness (1:07)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16425
+nome Splash Potion of Strength
+dica §7Strength II (1:07)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 16426
+nome Splash Potion of Slowness
+dica §cSlowness (1:07)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16427
+nome Splash Potion of Leaping
+dica §7Jump Boost II (1:07)
+dano 16428
+nome Splash Potion of Harming
+dica §cInstant Damage II
+dano 16429
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (2:15)
+dano 16430
+nome Splash Potion of Invisibility
+dica §7Invisibility (2:15)
+dano 16431
+nome Sparkling Potion
+dica §7No Effects
+dano 16432
+nome Potent Potion
+dica §7No Effects
+dano 16433
+nome Splash Potion of Regeneration
+dica §7Regeneration II (0:16)
+dano 16434
+nome Splash Potion of Swiftness
+dica §7Speed II (1:07)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 16435
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (2:15)
+dano 16436
+nome Splash Potion of Poison
+dica §cPoison II (0:16)
+dano 16437
+nome Splash Potion of Healing
+dica §7Instant Health II
+dano 16438
+nome Splash Potion of Night Vision
+dica §7Night Vision (2:15)
+dano 16439
+nome Rank Potion
+dica §7No Effects
+dano 16440
+nome Splash Potion of Weakness
+dica §cWeakness (1:07)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16441
+nome Splash Potion of Strength
+dica §7Strength II (1:07)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 16442
+nome Splash Potion of Slowness
+dica §cSlowness (1:07)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16443
+nome Splash Potion of Leaping
+dica §7Jump Boost II (1:07)
+dano 16444
+nome Splash Potion of Harming
+dica §cInstant Damage II
+dano 16445
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (2:15)
+dano 16446
+nome Splash Potion of Invisibility
+dica §7Invisibility (2:15)
+dano 16447
+nome Stinky Potion
+dica §7No Effects
+dano 16448
+nome Mundane Potion
+dica §7No Effects
+dano 16449
+nome Splash Potion of Regeneration
+dica §7Regeneration (1:30)
+dano 16450
+nome Splash Potion of Swiftness
+dica §7Speed (6:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 16451
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (6:00)
+dano 16452
+nome Splash Potion of Poison
+dica §cPoison (1:30)
+dano 16453
+nome Splash Potion of Healing
+dica §7Instant Health
+dano 16454
+nome Splash Potion of Night Vision
+dica §7Night Vision (6:00)
+dano 16455
+nome Clear Potion
+dica §7No Effects
+dano 16456
+nome Splash Potion of Weakness
+dica §cWeakness (3:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16457
+nome Splash Potion of Strength
+dica §7Strength (6:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 16458
+nome Splash Potion of Slowness
+dica §cSlowness (3:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16459
+nome Splash Potion of Leaping
+dica §7Jump Boost (6:00)
+dano 16460
+nome Splash Potion of Harming
+dica §cInstant Damage
+dano 16461
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (6:00)
+dano 16462
+nome Splash Potion of Invisibility
+dica §7Invisibility (6:00)
+dano 16463
+nome Thin Potion
+dica §7No Effects
+dano 16464
+nome Awkward Potion
+dica §7No Effects
+dano 16465
+nome Splash Potion of Regeneration
+dica §7Regeneration (1:30)
+dano 16466
+nome Splash Potion of Swiftness
+dica §7Speed (6:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dano 16467
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (6:00)
+dano 16468
+nome Splash Potion of Poison
+dica §cPoison (1:30)
+dano 16469
+nome Splash Potion of Healing
+dica §7Instant Health
+dano 16470
+nome Splash Potion of Night Vision
+dica §7Night Vision (6:00)
+dano 16471
+nome Bungling Potion
+dica §7No Effects
+dano 16472
+nome Splash Potion of Weakness
+dica §cWeakness (3:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16473
+nome Splash Potion of Strength
+dica §7Strength (6:00)
+dica 
+dica §5When Applied:
+dica §9+130% Attack Damage
+dano 16474
+nome Splash Potion of Slowness
+dica §cSlowness (3:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16475
+nome Splash Potion of Leaping
+dica §7Jump Boost (6:00)
+dano 16476
+nome Splash Potion of Harming
+dica §cInstant Damage
+dano 16477
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (6:00)
+dano 16478
+nome Splash Potion of Invisibility
+dica §7Invisibility (6:00)
+dano 16479
+nome Debonair Potion
+dica §7No Effects
+dano 16480
+nome Thick Potion
+dica §7No Effects
+dano 16481
+nome Splash Potion of Regeneration
+dica §7Regeneration II (0:45)
+dano 16482
+nome Splash Potion of Swiftness
+dica §7Speed II (3:00)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 16483
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (6:00)
+dano 16484
+nome Splash Potion of Poison
+dica §cPoison II (0:45)
+dano 16485
+nome Splash Potion of Healing
+dica §7Instant Health II
+dano 16486
+nome Splash Potion of Night Vision
+dica §7Night Vision (6:00)
+dano 16487
+nome Charming Potion
+dica §7No Effects
+dano 16488
+nome Splash Potion of Weakness
+dica §cWeakness (3:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16489
+nome Splash Potion of Strength
+dica §7Strength II (3:00)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 16490
+nome Splash Potion of Slowness
+dica §cSlowness (3:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16491
+nome Splash Potion of Leaping
+dica §7Jump Boost II (3:00)
+dano 16492
+nome Splash Potion of Harming
+dica §cInstant Damage II
+dano 16493
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (6:00)
+dano 16494
+nome Splash Potion of Invisibility
+dica §7Invisibility (6:00)
+dano 16495
+nome Sparkling Potion
+dica §7No Effects
+dano 16496
+nome Potent Potion
+dica §7No Effects
+dano 16497
+nome Splash Potion of Regeneration
+dica §7Regeneration II (0:45)
+dano 16498
+nome Splash Potion of Swiftness
+dica §7Speed II (3:00)
+dica 
+dica §5When Applied:
+dica §9+40% Speed
+dano 16499
+nome Splash Potion of Fire Resistance
+dica §7Fire Resistance (6:00)
+dano 16500
+nome Splash Potion of Poison
+dica §cPoison II (0:45)
+dano 16501
+nome Splash Potion of Healing
+dica §7Instant Health II
+dano 16502
+nome Splash Potion of Night Vision
+dica §7Night Vision (6:00)
+dano 16503
+nome Rank Potion
+dica §7No Effects
+dano 16504
+nome Splash Potion of Weakness
+dica §cWeakness (3:00)
+dica 
+dica §5When Applied:
+dica §c-0.5 Attack Damage
+dano 16505
+nome Splash Potion of Strength
+dica §7Strength II (3:00)
+dica 
+dica §5When Applied:
+dica §9+260% Attack Damage
+dano 16506
+nome Splash Potion of Slowness
+dica §cSlowness (3:00)
+dica 
+dica §5When Applied:
+dica §c-15% Speed
+dano 16507
+nome Splash Potion of Leaping
+dica §7Jump Boost II (3:00)
+dano 16508
+nome Splash Potion of Harming
+dica §cInstant Damage II
+dano 16509
+nome Splash Potion of Water Breathing
+dica §7Water Breathing (6:00)
+dano 16510
+nome Splash Potion of Invisibility
+dica §7Invisibility (6:00)
+dano 16511
+nome Stinky Potion
+dica §7No Effects
+custom 8193 5:1:1800,1:0:9600
+nome Potion of Strength
+dica §7Strength II (1:30)
+dica §7Speed (8:00)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dica §9+260% Attack Damage
+custom 8226 
+nome Elegant Potion
+dica §7No Effects
+custom 16389 6:1:1,19:0:900
+nome Splash Potion of Healing
+dica §7Instant Health II
+dica §cPoison (0:45)
+custom 0 12:0:3600
+nome Water Bottle
+custom 8201 21:4:6000,18:0:40
+nome Potion of Health Boost
+dica §7Health Boost potion.potency.4 (5:00)
+dica §cWeakness (0:02)
+dica 
+dica §5When Applied:
+dica §9+20 Max Health
+dica §c-0.5 Attack Damage
+custom 1 21:0:600,1:0:600
+nome Potion of Health Boost
+dica §7Health Boost (0:30)
+dica §7Speed (0:30)
+dica 
+dica §5When Applied:
+dica §9+4 Max Health
+dica §9+20% Speed
+custom 1 1:0:600,21:0:600
+nome Potion of Swiftness
+dica §7Speed (0:30)
+dica §7Health Boost (0:30)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dica §9+4 Max Health
+custom 1 5:0:600,21:0:600
+nome Potion of Strength
+dica §7Strength (0:30)
+dica §7Health Boost (0:30)
+dica 
+dica §5When Applied:
+dica §9+4 Max Health
+dica §9+130% Attack Damage
+custom 1 21:0:600,5:0:600
+nome Potion of Health Boost
+dica §7Health Boost (0:30)
+dica §7Strength (0:30)
+dica 
+dica §5When Applied:
+dica §9+4 Max Health
+dica §9+130% Attack Damage
+custom 1 5:0:600,1:0:600
+nome Potion of Strength
+dica §7Strength (0:30)
+dica §7Speed (0:30)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dica §9+130% Attack Damage
+custom 1 1:0:600,5:0:600
+nome Potion of Swiftness
+dica §7Speed (0:30)
+dica §7Strength (0:30)
+dica 
+dica §5When Applied:
+dica §9+20% Speed
+dica §9+130% Attack Damage
+custom 1 2:2:32767,18:-1:600,5:127:20
+nome Potion of Slowness
+dica §cSlowness III (27:18)
+dica §cWeakness (0:30)
+dica §7Strength potion.potency.127
+dica 
+dica §5When Applied:
+dica §c-45% Speed
+dica §9+16640% Attack Damage
+custom 1 40:0:600,0:0:600,23:0:600
+nome Potion of Saturation
+dica §7Saturation (0:30)

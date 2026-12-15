@@ -60,6 +60,8 @@ pub enum Opt {
     ReducedDebugInfo,
     EntityShadows,
     RealmsNotifications,
+    /// Shaderpack do OptiFine (`mc_render::shaderpack`): alterna entre desligado e os packs das pastas.
+    Shaders,
     /// Não existem no jogo original: malhas simplificadas longe e terreno guardado além da distância.
     Lod,
     LodDistance,
@@ -115,6 +117,7 @@ impl Opt {
             BlockAlternatives => ("options.blockAlternatives", false, true, 0.0, 1.0, 0.0),
             ReducedDebugInfo => ("options.reducedDebugInfo", false, true, 0.0, 1.0, 0.0),
             EntityShadows => ("options.entityShadows", false, true, 0.0, 1.0, 0.0),
+            Shaders => ("of.options.shaders", false, false, 0.0, 1.0, 0.0),
             RealmsNotifications => ("options.realmsNotifications", false, true, 0.0, 1.0, 0.0),
             Lod => ("LOD", false, true, 0.0, 1.0, 0.0),
             LodDistance => ("Distância LOD", true, false, 0.0, 96.0, 8.0),
@@ -222,6 +225,8 @@ pub struct Settings {
     pub fbo_enable: bool,
     pub difficulty: i32,
     pub fancy_graphics: bool,
+    /// Nome do shaderpack escolhido ("" = desligado), como o `shaderPack` do `optionsshaders.txt` do OptiFine.
+    pub shader_pack: String,
     pub ambient_occlusion: i32,
     pub clouds: i32,
     pub resource_packs: Vec<String>,
@@ -300,6 +305,7 @@ impl Default for Settings {
             fbo_enable: true,
             difficulty: 2,
             fancy_graphics: true,
+            shader_pack: String::new(),
             ambient_occlusion: 2,
             clouds: 2,
             resource_packs: Vec::new(),
@@ -458,6 +464,7 @@ impl Settings {
             "incompatibleResourcePacks" => self.incompatible_resource_packs = serde_json::from_str(v).unwrap_or_default(),
             "lastServer" => self.last_server = v.to_string(),
             "lang" => self.language = first.to_string(),
+            "shaderPack" => self.shader_pack = v.to_string(),
             "chatVisibility" => return set!(self.chat_visibility, i()),
             "chatColors" => self.chat_colors = b,
             "chatLinks" => self.chat_links = b,
@@ -551,6 +558,7 @@ impl Settings {
             format!("fboEnable:{}", self.fbo_enable),
             format!("difficulty:{}", self.difficulty),
             format!("fancyGraphics:{}", self.fancy_graphics),
+            format!("shaderPack:{}", self.shader_pack),
             format!("ao:{}", self.ambient_occlusion),
             format!("renderClouds:{clouds}"),
             format!("resourcePacks:{}", serde_json::to_string(&self.resource_packs).unwrap_or_default()),
@@ -712,6 +720,7 @@ impl Settings {
             FboEnable => self.fbo_enable ^= true,
             Anaglyph => self.anaglyph ^= true,
             Graphics => self.fancy_graphics ^= true,
+            Shaders => self.shader_pack = crate::shaderpacks::next(&self.shader_pack),
             AmbientOcclusion => self.ambient_occlusion = (self.ambient_occlusion + 1) % 3,
             ChatVisibility => self.chat_visibility = (self.chat_visibility + 1) % 3,
             StreamCompression => self.stream_compression = (self.stream_compression + 1) % 3,
@@ -798,6 +807,8 @@ impl Settings {
             }
             RenderClouds => s + &pick(&["options.off", "options.graphics.fast", "options.graphics.fancy"], self.clouds),
             Graphics => s + &tr(if self.fancy_graphics { "options.graphics.fancy" } else { "options.graphics.fast" }),
+            // O OptiFine não tem tradução no jar; o rótulo é o dele.
+            Shaders => format!("Shaders: {}", if self.shader_pack.is_empty() { tr("options.off") } else { crate::shaderpacks::short_name(&self.shader_pack) }),
             _ => s,
         }
     }
@@ -1042,6 +1053,20 @@ pub fn config_dir() -> PathBuf {
         return PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("mine-rs");
     }
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/mine-rs")
+}
+
+/// Copia `src` para `dst` só se `dst` ainda não existe (o original nunca é tocado).
+pub fn seed_copy(src: &Path, dst: &Path) {
+    if dst.exists() || !src.exists() {
+        return;
+    }
+    if let Some(dir) = dst.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::copy(src, dst) {
+        Ok(_) => println!("copiei {} para {}", src.display(), dst.display()),
+        Err(e) => eprintln!("não copiei {}: {e}", src.display()),
+    }
 }
 
 #[cfg(test)]

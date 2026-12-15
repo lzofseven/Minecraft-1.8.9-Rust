@@ -78,6 +78,12 @@ pub struct ObjState {
     pub ticks_in_ground: i32,
     /// `EntityPickupFX`: coletado (S0D) por quem, e há quantos ticks (some no 3º). Fora do mundo: não anda.
     pub pickup: Option<(i32, i32)>,
+    /// `clientMotionX/Y/Z` do anzol: a velocidade do último S12, que volta a cada pacote de posição.
+    pub client_vel: DVec3,
+    /// Andou na interpolação neste tick (o anzol não roda a física no mesmo tick).
+    pub lerped: bool,
+    /// Anzol parado no ponto onde encostou numa entidade viva, até o próximo pacote do servidor.
+    pub on_entity: bool,
 }
 
 /// `hoverStart = (float)(Math.random() * Math.PI * 2.0)`: sorteado por entidade.
@@ -185,6 +191,8 @@ pub struct Fx<'a> {
     /// `renderModel`: o corpo sai (falso numa entidade invisível, que ainda desenha as camadas: cabeça, armadura e
     /// item na mão, como no `RendererLivingEntity.doRender`).
     pub body: bool,
+    /// Mod Buraco negro: quem está sendo engolido sai em pé e sem o vermelho do dano (sem o tombo nativo da morte).
+    pub sem_morte: bool,
 }
 
 /// Modelos assados que não mudam entre quadros.
@@ -506,8 +514,12 @@ pub fn draw_pure(e: &Entity, pos: Vec3, cx: &Pure, out: &mut HashMap<Tex, Geomet
     true
 }
 
+pub fn tnt_fuse(e: &Entity) -> i32 {
+    80 - e.obj.fixed_age.unwrap_or(e.age as i32)
+}
+
 fn draw_tnt(e: &Entity, pos: Vec3, cx: &Pure, out: &mut HashMap<Tex, Geometry>, glow: &mut HashMap<Tex, Geometry>) {
-    let fuse = 80 - e.obj.fixed_age.unwrap_or(e.age as i32);
+    let fuse = tnt_fuse(e);
     let t = cx.t;
     let mut m = tr(pos.x, pos.y + 0.5, pos.z);
     let s = tnt_scale(fuse, t);
@@ -1220,6 +1232,19 @@ fn in_water(e: &Entity, world: &mc_world::World, w: f64, h: f64) -> bool {
 /// servidor (itens, TNT, blocos caindo, projéteis e bolas de fogo). A flecha cravada fica parada até o
 /// bloco mudar. Sem as partículas (fumaça do TNT e da bola de fogo, bolhas na água).
 pub fn tick_world(e: &mut Entity, world: &mc_world::World, table: &BlockTable) {
+    tick_world_alvos(e, world, table, &[]);
+}
+
+/// Caixa de colisão de uma entidade viva que o anzol pode acertar (`id` para não acertar o próprio pescador).
+#[derive(Clone, Copy, Debug)]
+pub struct HookTarget {
+    pub id: i32,
+    pub min: DVec3,
+    pub max: DVec3,
+}
+
+/// [`tick_world`] com as entidades vivas que o anzol pode acertar neste tick.
+pub fn tick_world_alvos(e: &mut Entity, world: &mc_world::World, table: &BlockTable, targets: &[HookTarget]) {
     let Kind::Object { kind, .. } = e.kind else { return };
     match kind {
         // EntityItem.onUpdate (o pushOutOfBlocks e a correnteza não foram portados).
@@ -1280,8 +1305,89 @@ pub fn tick_world(e: &mut Entity, world: &mc_world::World, table: &BlockTable) {
             e.vel *= f as f64;
         }
         ARROW => arrow_tick(e, world, table),
+        FISH_HOOK => hook_tick(e, world, table, targets),
         _ => {}
     }
+}
+
+/// `EntityFishHook` tem 0,25 x 0,25.
+const HOOK_SIZE: f64 = 0.25;
+/// `EntityFishHook.onUpdate`: a caixa de quem pode ser acertado cresce 0,3 para cada lado.
+const HOOK_HIT_GROW: f64 = 0.3;
+/// `inGround` solto no tick seguinte: a velocidade cai para `rand.nextFloat() * 0.2` (aqui a média, 0,1).
+const HOOK_UNSTUCK: f64 = 0.1;
+
+/// `EntityFishHook.onUpdate` do lado do cliente. Com `fishPosRotationIncrements > 0` o tick só interpola (feito no
+/// `Entity::tick`); nos outros o anzol anda sozinho com a velocidade do último S12 até o próximo pacote de
+/// posição: raio até o próximo ponto (bloco = `inGround`, sem andar), `moveEntity`, gravidade 0,04 e atrito 0,92
+/// (0,5 no chão ou batendo na parede), boiando pela fração da caixa na água. O `inGround` do anzol nunca guarda o
+/// bloco (`inTile` fica nulo), então no tick seguinte ele se solta com a velocidade quase zerada.
+///
+/// Diferença de propósito do vanilla (decisão do projeto, PvP): no Java o cliente acha a entidade acertada mas não
+/// a segue (o `caughtEntity` só anda no servidor), e o anzol preso num alvo parado atravessa o jogador com a
+/// velocidade velha do voo. Aqui, ao cruzar a caixa (+0,3, a mesma conta do `EntityFishHook`) de uma entidade viva
+/// que não é o pescador (ou já dentro dela), o anzol para no ponto de contato, sem velocidade, até o próximo pacote
+/// do servidor (S12 ou movimento).
+fn hook_tick(e: &mut Entity, world: &mc_world::World, table: &BlockTable, targets: &[HookTarget]) {
+    if e.obj.lerped || e.obj.on_entity {
+        return;
+    }
+    if e.obj.in_ground {
+        e.obj.in_ground = false;
+        e.vel *= HOOK_UNSTUCK;
+    }
+    let len = e.vel.length();
+    let block = if len > 0.0 { crate::interact::raycast(world, table, e.pos, e.vel, len) } else { None };
+    // O raio das entidades vai até o bloco acertado (ou até o fim do passo); vale a mais perto.
+    let end = block.as_ref().map_or(e.pos + e.vel, |h| h.point);
+    let angler = match e.kind {
+        Kind::Object { data, .. } => data,
+        _ => return,
+    };
+    let grow = DVec3::splat(HOOK_HIT_GROW);
+    let hit = targets
+        .iter()
+        .filter(|t| t.id != angler)
+        .filter_map(|t| {
+            let (min, max) = (t.min - grow, t.max + grow);
+            // Já encostado (o servidor pôs o anzol dentro do alvo): o contato é onde está.
+            if crate::interact::dentro(e.pos, min, max) {
+                return Some(e.pos);
+            }
+            crate::interact::interceptar(e.pos, end, min, max).map(|(p, _)| p)
+        })
+        .min_by(|a, b| a.distance_squared(e.pos).total_cmp(&b.distance_squared(e.pos)));
+    if let Some(p) = hit {
+        e.pos = p;
+        e.vel = DVec3::ZERO;
+        e.obj.on_entity = true;
+        return;
+    }
+    if block.is_some() {
+        e.obj.in_ground = true;
+        return;
+    }
+    let before = e.vel;
+    move_object(e, world, table, HOOK_SIZE, HOOK_SIZE);
+    let wall = e.vel.x != before.x || e.vel.z != before.z;
+    let mut f = if e.on_ground || wall { 0.5f32 } else { 0.92 };
+    // A fração da caixa na água, em 5 fatias de baixo para cima.
+    let bb = bb_at(e.pos, HOOK_SIZE, HOOK_SIZE);
+    let mut water = 0.0f64;
+    for k in 0..5 {
+        let lo = bb.min.y + HOOK_SIZE * k as f64 / 5.0;
+        let hi = bb.min.y + HOOK_SIZE * (k + 1) as f64 / 5.0;
+        let slice = crate::physics::Bb { min: DVec3::new(bb.min.x, lo, bb.min.z), max: DVec3::new(bb.max.x, hi, bb.max.z) };
+        if crate::physics::aabb_in_water(world, &slice) {
+            water += 1.0 / 5.0;
+        }
+    }
+    e.vel.y += 0.03999999910593033 * (water * 2.0 - 1.0);
+    if water > 0.0 {
+        f = (f as f64 * 0.9) as f32;
+        e.vel.y *= 0.8;
+    }
+    e.vel *= f as f64;
 }
 
 /// `EntityArrow.onUpdate` no cliente: o raio até o próximo ponto acha o bloco (sem os que não têm colisão),
@@ -1327,6 +1433,115 @@ fn arrow_tick(e: &mut Entity, world: &mc_world::World, table: &BlockTable) {
     let f = if in_water(e, world, 0.5, 0.5) { 0.6f32 } else { 0.99 };
     e.vel *= f as f64;
     e.vel.y -= 0.05000000074505806;
+}
+
+/// Gancho de teste `MINE_RS_TEST_ANZOL=tick[:dono=id][:preso=id]`: um servidor de mentira para o anzol. No
+/// `tick` o pescador (o próprio jogador, -2, ou `dono`) lança como o `EntityFishHook(world, player)` do servidor
+/// (sem o sorteio gaussiano); a cada tick o anzol voa com a física do servidor (sem blocos, chão em y = 64) ou,
+/// preso (ao encostar ou no 4º tick), fica em `alvo + 0,8 * 1,8`; a cada 5 ticks (o `EntityTracker` do anzol) vai o S12 quando a velocidade
+/// muda e o movimento pelas regras do `EntityTrackerEntry`; o S12 também vai logo depois do S0E. Tudo entra pelo `Entities::handle`, como do servidor.
+pub struct TestHook {
+    pub start: u64,
+    pub angler: i32,
+    pub caught_by: Option<i32>,
+    state: Option<TestHookState>,
+}
+
+struct TestHookState {
+    pos: DVec3,
+    vel: DVec3,
+    sent: [i32; 3],
+    sent_vel: DVec3,
+    age: u64,
+    caught: bool,
+    on_ground: bool,
+}
+
+/// Id da entidade do anzol de teste.
+pub const TEST_HOOK_ID: i32 = -400;
+/// Com `preso`, o anzol prende no alvo ao encostar ou neste tick de voo (o alvo de teste não precisa estar na
+/// linha do lançamento).
+const TEST_HOOK_CATCH_AGE: u64 = 4;
+/// Chão do mundo de teste.
+const TEST_GROUND: f64 = 64.0;
+
+impl TestHook {
+    pub fn parse(spec: &str) -> Option<TestHook> {
+        let mut it = spec.split(':');
+        let start = it.next()?.trim().parse().ok()?;
+        let mut hook = TestHook { start, angler: -2, caught_by: None, state: None };
+        for p in it {
+            match p.split_once('=') {
+                Some(("dono", v)) => hook.angler = v.trim().parse().ok()?,
+                Some(("preso", v)) => hook.caught_by = Some(v.trim().parse().ok()?),
+                _ => return None,
+            }
+        }
+        Some(hook)
+    }
+
+    /// Um tick do servidor. `angler` = (pés, altura dos olhos, yaw, pitch) do pescador; `target` = pés do alvo.
+    pub fn tick(&mut self, now: u64, angler: (DVec3, f64, f32, f32), target: Option<DVec3>) -> Vec<crate::entity_net::EntityPacket> {
+        use crate::entity_net::EntityPacket;
+        let mut out = Vec::new();
+        let fixed = |p: DVec3| [(p.x * 32.0).floor() as i32, (p.y * 32.0).floor() as i32, (p.z * 32.0).floor() as i32];
+        let to_short = |v: f64| (v.clamp(-3.9, 3.9) * 8000.0) as i16;
+        if now < self.start {
+            return out;
+        }
+        let Some(st) = self.state.as_mut() else {
+            let (feet, eye, yaw, pitch) = angler;
+            let (yr, pr) = (yaw.to_radians(), pitch.to_radians());
+            let pos = DVec3::new(feet.x - (yr.cos() * 0.16) as f64, feet.y + eye - 0.10000000149011612, feet.z - (yr.sin() * 0.16) as f64);
+            let dir = DVec3::new((-yr.sin() * pr.cos()) as f64, (-pr.sin()) as f64, (yr.cos() * pr.cos()) as f64);
+            let vel = dir.normalize() * 1.5;
+            let sent = fixed(pos);
+            out.push(EntityPacket::SpawnObject { id: TEST_HOOK_ID, kind: FISH_HOOK, x: sent[0], y: sent[1], z: sent[2], pitch: 0, yaw: 0, data: self.angler, vel: (self.angler > 0).then_some((to_short(vel.x), to_short(vel.y), to_short(vel.z))) });
+            // EntityTrackerEntry.updatePlayerEntity: com `sendVelocityUpdates` o S12 vai logo depois do S0E.
+            out.push(EntityPacket::Velocity { id: TEST_HOOK_ID, vx: to_short(vel.x), vy: to_short(vel.y), vz: to_short(vel.z) });
+            self.state = Some(TestHookState { pos, vel, sent, sent_vel: vel, age: 0, caught: false, on_ground: false });
+            return out;
+        };
+        st.age += 1;
+        match target.filter(|_| self.caught_by.is_some()) {
+            Some(t) if st.caught || st.age >= TEST_HOOK_CATCH_AGE || ((st.pos.x - t.x).abs() < 0.6 && (st.pos.z - t.z).abs() < 0.6 && st.pos.y > t.y - 0.3 && st.pos.y < t.y + 2.1) => {
+                st.caught = true;
+                st.pos = t + DVec3::new(0.0, 1.8 * 0.8, 0.0);
+            }
+            _ if st.pos.y <= TEST_GROUND && st.vel.y <= 0.0 => {
+                st.pos.y = TEST_GROUND;
+                st.vel = DVec3::new(st.vel.x * 0.5, 0.0, st.vel.z * 0.5);
+                st.pos += DVec3::new(st.vel.x, 0.0, st.vel.z);
+            }
+            _ => {
+                st.pos += st.vel;
+                st.pos.y = st.pos.y.max(TEST_GROUND);
+                st.vel.y -= 0.03999999910593033;
+                st.vel *= 0.92;
+            }
+        }
+        if st.age % 5 == 0 {
+            // EntityTrackerEntry.updatePlayerList: o S12 (mudou mais de 0,02) antes do movimento; o S15 só com
+            // 4/32 de passo (ou a cada 60 ticks); o S18 quando o chão muda ou o passo não cabe num byte.
+            let dv = st.vel.distance_squared(st.sent_vel);
+            if dv > 0.02 * 0.02 || dv > 0.0 && st.vel == DVec3::ZERO {
+                st.sent_vel = st.vel;
+                out.push(EntityPacket::Velocity { id: TEST_HOOK_ID, vx: to_short(st.vel.x), vy: to_short(st.vel.y), vz: to_short(st.vel.z) });
+            }
+            let now = fixed(st.pos);
+            let d = [now[0] - st.sent[0], now[1] - st.sent[1], now[2] - st.sent[2]];
+            let on_ground = st.pos.y <= TEST_GROUND;
+            if !d.iter().all(|v| (-128..128).contains(v)) || on_ground != st.on_ground {
+                st.on_ground = on_ground;
+                out.push(EntityPacket::Teleport { id: TEST_HOOK_ID, x: now[0], y: now[1], z: now[2], yaw: 0, pitch: 0, on_ground });
+                st.sent = now;
+            } else if d.iter().any(|v| v.abs() >= 4) || st.age % 60 == 0 {
+                out.push(EntityPacket::Move { id: TEST_HOOK_ID, dx: d[0] as i8, dy: d[1] as i8, dz: d[2] as i8, rot: None, on_ground });
+                st.sent = now;
+            }
+        }
+        out
+    }
 }
 
 /// Gancho de teste `MINE_RS_TEST_OBJ=item:264,item:1:0:40,xp:20,flecha,bola,...`: lista de entidades.
@@ -1426,6 +1641,177 @@ pub fn test_entities(spec: &str) -> Vec<Entity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O servidor de mentira e o cliente juntos: o anzol lançado anda entre os pacotes (nada de pulos de 5 em 5),
+    /// fica perto do anzol do servidor e pousa no chão de teste.
+    #[test]
+    fn anzol_voa_suave_e_acompanha_o_servidor() {
+        let w = crate::test_world::build();
+        let t = BlockTable::new();
+        let mut ents = crate::entities::Entities::default();
+        ents.own_id = Some(-2);
+        let mut me = crate::physics::Player::default();
+        let mut srv = TestHook::parse("1").unwrap();
+        let feet = DVec3::new(0.5, 64.0, 0.5);
+        let mut last = None;
+        let mut server_pos = DVec3::ZERO;
+        let mut frozen = 0;
+        for now in 0..60u64 {
+            ents.tick_in(&w);
+            ents.tick_objects(&w, &t, None);
+            for p in srv.tick(now, (feet, 1.62, 0.0, -20.0), None) {
+                ents.handle(p, &mut me);
+            }
+            if let Some(st) = &srv.state {
+                server_pos = st.pos;
+            }
+            let Some(h) = ents.list.get(&TEST_HOOK_ID) else { continue };
+            if (2..=16).contains(&now) && last.is_some_and(|p: DVec3| h.pos.distance(p) < 0.05) {
+                frozen += 1;
+            }
+            assert!(h.pos.distance(server_pos) < 5.0, "tick {now}: cliente {:?} servidor {server_pos:?}", h.pos);
+            last = Some(h.pos);
+        }
+        // Só a primeira interpolação (o alvo é o ponto onde o cliente já está) segura o anzol: no máximo 3 ticks,
+        // contra 4 de cada 5 sem a física.
+        assert!(frozen <= 3, "parado em {frozen} ticks do voo");
+        let h = &ents.list[&TEST_HOOK_ID];
+        assert!((h.pos.y - 64.0).abs() < 0.2 && h.pos.z > 4.0, "{:?}", h.pos);
+    }
+
+    /// `setPositionAndRotation2` do anzol: 3 ticks de interpolação sem física e depois a velocidade do S12.
+    #[test]
+    fn anzol_interpola_tres_ticks_e_volta_a_fisica() {
+        use crate::entity_net::EntityPacket;
+        let w = mc_world::World::new(true);
+        let t = BlockTable::new();
+        let mut ents = crate::entities::Entities::default();
+        ents.own_id = Some(-2);
+        let mut me = crate::physics::Player::default();
+        ents.handle(EntityPacket::SpawnObject { id: 5, kind: FISH_HOOK, x: 0, y: 100 * 32, z: 0, pitch: 0, yaw: 0, data: -2, vel: None }, &mut me);
+        ents.handle(EntityPacket::Velocity { id: 5, vx: 0, vy: 0, vz: 8000 }, &mut me);
+        ents.handle(EntityPacket::Move { id: 5, dx: 0, dy: 0, dz: 96, rot: None, on_ground: false }, &mut me);
+        // O setPositionAndRotation2 copia o clientMotion (o S12 de antes) para a volta da física.
+        for (i, z) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            ents.tick_in(&w);
+            ents.tick_objects(&w, &t, None);
+            let h = &ents.list[&5];
+            assert!((h.pos.z - z).abs() < 1e-9 && h.pos.y == 100.0, "tick {i}: {:?}", h.pos);
+        }
+        ents.tick_in(&w);
+        ents.tick_objects(&w, &t, None);
+        let h = &ents.list[&5];
+        assert!((h.pos.z - 4.0).abs() < 1e-9, "{:?}", h.pos);
+        // Depois do passo: gravidade e atrito do ar.
+        assert!((h.vel.z - 0.92).abs() < 1e-6 && (h.vel.y + 0.04 * 0.92).abs() < 1e-6, "{:?}", h.vel);
+    }
+
+    /// O anzol bate num bloco: para (`inGround`) e no tick seguinte solta com a velocidade quase zerada.
+    #[test]
+    fn anzol_para_no_bloco() {
+        let w = crate::test_world::build();
+        let t = BlockTable::new();
+        let mut e = Entity::new(1, Kind::Object { kind: FISH_HOOK, data: -2 }, [16, 66 * 32, 16], 0.0, 0.0);
+        e.vel = DVec3::new(0.0, -3.0, 0.0);
+        tick_world(&mut e, &w, &t);
+        assert!(e.obj.in_ground && e.pos.y == 66.0);
+        tick_world(&mut e, &w, &t);
+        assert!(!e.obj.in_ground && e.vel.y.abs() < 0.35, "{:?}", e.vel);
+    }
+
+    /// Boia: na água a fração submersa empurra para cima.
+    #[test]
+    fn anzol_boia_na_agua() {
+        let mut w = crate::test_world::build();
+        for y in 64..67 {
+            w.set_block(0, y, 0, 9 << 4);
+        }
+        let t = BlockTable::new();
+        let mut e = Entity::new(1, Kind::Object { kind: FISH_HOOK, data: -2 }, [16, 65 * 32, 16], 0.0, 0.0);
+        tick_world(&mut e, &w, &t);
+        // Toda a caixa na água: +0,04, vezes 0,8 e o atrito 0,92 * 0,9.
+        assert!((e.vel.y - 0.04 * 0.8 * (0.92f32 as f64 * 0.9) as f32 as f64).abs() < 1e-6, "{:?}", e.vel);
+    }
+
+    /// Decisão do projeto: o anzol que cruza a caixa (+0,3) de um vivo para no ponto de contato até o próximo pacote;
+    /// o pescador não conta, e o S12 ou o movimento do servidor soltam.
+    #[test]
+    fn anzol_para_no_alvo_e_nao_atravessa() {
+        let w = mc_world::World::new(true);
+        let t = BlockTable::new();
+        let alvo = HookTarget { id: 7, min: DVec3::new(-0.3, 100.0, 4.7), max: DVec3::new(0.3, 101.8, 5.3) };
+        let novo = || {
+            let mut e = Entity::new(1, Kind::Object { kind: FISH_HOOK, data: 3 }, [0, 101 * 32, 0], 0.0, 0.0);
+            e.vel = DVec3::new(0.0, 0.0, 1.5);
+            e
+        };
+        // O passo que cruza a face z = 4,4 (4,7 - 0,3) para nela.
+        let mut e = novo();
+        for _ in 0..10 {
+            if e.obj.on_entity {
+                break;
+            }
+            tick_world_alvos(&mut e, &w, &t, &[alvo]);
+        }
+        assert!(e.obj.on_entity && e.vel == DVec3::ZERO, "{:?} {:?}", e.pos, e.vel);
+        assert!((e.pos.z - 4.4).abs() < 1e-9, "{:?}", e.pos);
+        let parado = e.pos;
+        for _ in 0..10 {
+            tick_world_alvos(&mut e, &w, &t, &[alvo]);
+        }
+        assert_eq!(e.pos, parado);
+        // O pescador não conta: com o mesmo id o anzol passa reto.
+        let mut e = novo();
+        for _ in 0..5 {
+            tick_world_alvos(&mut e, &w, &t, &[HookTarget { id: 3, ..alvo }]);
+        }
+        assert!(!e.obj.on_entity && e.pos.z > 5.3, "{:?}", e.pos);
+        // Sem alvo no caminho, voa normal.
+        let mut e = novo();
+        tick_world_alvos(&mut e, &w, &t, &[HookTarget { min: alvo.min + DVec3::X * 5.0, max: alvo.max + DVec3::X * 5.0, ..alvo }]);
+        assert!(!e.obj.on_entity && (e.pos.z - 1.5).abs() < 1e-9);
+        // Já dentro da caixa (o servidor o pôs no alvo): fica onde está.
+        let mut e = novo();
+        e.pos = DVec3::new(0.0, 101.44, 5.0);
+        tick_world_alvos(&mut e, &w, &t, &[alvo]);
+        assert!(e.obj.on_entity && e.pos == DVec3::new(0.0, 101.44, 5.0));
+    }
+
+    /// Pelos pacotes: parado no alvo, o próximo movimento do servidor solta e interpola até ele.
+    #[test]
+    fn anzol_parado_no_alvo_solta_com_o_pacote() {
+        use crate::entity_net::EntityPacket;
+        let w = mc_world::World::new(true);
+        let t = BlockTable::new();
+        let mut ents = crate::entities::Entities::default();
+        ents.own_id = Some(-2);
+        let mut me = crate::physics::Player::default();
+        ents.list.insert(7, Entity::new(7, Kind::Mob(90), [0, 100 * 32, 5 * 32], 0.0, 0.0));
+        ents.handle(EntityPacket::SpawnObject { id: 5, kind: FISH_HOOK, x: 0, y: 101 * 32, z: 0, pitch: 0, yaw: 0, data: -2, vel: None }, &mut me);
+        ents.handle(EntityPacket::Velocity { id: 5, vx: 0, vy: 0, vz: 12000 }, &mut me);
+        for _ in 0..6 {
+            ents.tick_in(&w);
+            ents.tick_objects(&w, &t, None);
+        }
+        let h = &ents.list[&5];
+        assert!(h.obj.on_entity && h.pos.z < 5.0 && h.pos.z > 4.0, "{:?}", h.pos);
+        // O porco anda 2 blocos; o servidor manda o anzol junto.
+        ents.handle(EntityPacket::Move { id: 5, dx: 64, dy: 0, dz: 0, rot: None, on_ground: false }, &mut me);
+        assert!(!ents.list[&5].obj.on_entity);
+        for _ in 0..3 {
+            ents.tick_in(&w);
+            ents.tick_objects(&w, &t, None);
+        }
+        let h = &ents.list[&5];
+        assert!((h.pos.x - 2.0).abs() < 1e-9, "{:?}", h.pos);
+    }
+
+    #[test]
+    fn anzol_de_teste_le_o_gancho() {
+        let h = TestHook::parse("40:dono=-100:preso=-101").unwrap();
+        assert_eq!((h.start, h.angler, h.caught_by), (40, -100, Some(-101)));
+        assert!(TestHook::parse("x").is_none() && TestHook::parse("4:outro=1").is_none());
+    }
 
     #[test]
     fn carrinho_segue_o_trilho() {

@@ -1,0 +1,30 @@
+{
+  "escala": 0.6,
+  "sombra": 0.3,
+  "pecas": [
+    {"nome": "cranio", "osso": "cabeca", "visual": "throne_gem", "centro": [0, 0.03, 0.15], "tamanho": [0.5, 0.4, 0.44]},
+    {"nome": "focinho", "osso": "cabeca", "visual": "throne_gem", "centro": [0, -0.03, 0.54], "tamanho": [0.34, 0.23, 0.38]},
+    {"nome": "mandibula", "osso": "cabeca", "visual": "throne_gold", "centro": [0, -0.17, 0.45], "tamanho": [0.28, 0.08, 0.42], "pivo": [0, -0.15, 0.24]},
+    {"nome": "olhos", "osso": "cabeca", "visual": "bloco:minecraft:sea_lantern", "centro": [0, 0.1, 0.26], "tamanho": [0.54, 0.09, 0.1], "brilho": 15},
+    {"nome": "chifre_e", "osso": "cabeca", "visual": "item:minecraft:horn_coral", "centro": [0.14, 0.36, -0.06], "tamanho": [0.42, 0.42, 0.42], "rot": [0, 70, -35], "pivo": [0.12, 0.2, 0.02], "grupo": "chifre"},
+    {"nome": "chifre_d", "osso": "cabeca", "visual": "item:minecraft:horn_coral", "centro": [-0.14, 0.36, -0.06], "tamanho": [0.42, 0.42, 0.42], "rot": [0, 110, -35], "pivo": [-0.12, 0.2, 0.02], "grupo": "chifre"},
+    {"nome": "bigode_e", "osso": "cabeca", "visual": "bloco:minecraft:white_wool", "centro": [0.33, -0.12, 0.4], "tamanho": [0.035, 0.035, 0.66], "rot": [10, 145, 0], "pivo": [0.15, -0.07, 0.66], "grupo": "bigode"},
+    {"nome": "bigode_d", "osso": "cabeca", "visual": "bloco:minecraft:white_wool", "centro": [-0.33, -0.12, 0.4], "tamanho": [0.035, 0.035, 0.66], "rot": [10, -145, 0], "pivo": [-0.15, -0.07, 0.66], "grupo": "bigode"},
+    {"nome": "crina", "osso": "cabeca", "visual": "bloco:minecraft:white_wool", "centro": [0, 0.2, -0.2], "tamanho": [0.22, 0.1, 0.56], "rot": [-14, 0, 0]},
+    {"nome": "perola", "osso": "perola", "visual": "bloco:minecraft:pearlescent_froglight", "centro": [0, 0, 0], "tamanho": [0.16, 0.16, 0.16], "rot": [35, 45, 0], "brilho": 15},
+    {"nome": "seg1", "osso": "seg1", "visual": "throne_gem", "centro": [0, 0, 0.2667], "tamanho": [0.4, 0.368, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg2", "osso": "seg2", "visual": "throne_gem", "centro": [0, 0, 0.2667], "tamanho": [0.4, 0.368, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg3", "osso": "seg3", "visual": "throne_gem", "centro": [0, 0, 0.2667], "tamanho": [0.38, 0.35, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg4", "osso": "seg4", "visual": "throne_gold", "centro": [0, 0, 0.2667], "tamanho": [0.35, 0.322, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg5", "osso": "seg5", "visual": "throne_gem", "centro": [0, 0, 0.2667], "tamanho": [0.32, 0.294, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg6", "osso": "seg6", "visual": "throne_gold", "centro": [0, 0, 0.2667], "tamanho": [0.28, 0.258, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg7", "osso": "seg7", "visual": "throne_gold", "centro": [0, 0, 0.2667], "tamanho": [0.24, 0.221, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "seg8", "osso": "seg8", "visual": "throne_gold", "centro": [0, 0, 0.2667], "tamanho": [0.2, 0.184, 0.68], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "tufo", "osso": "seg9", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0.2], "tamanho": [0.34, 0.26, 0.56], "pivo": [0, 0, 0], "grupo": "corpo"},
+    {"nome": "barbatana1", "osso": "seg2", "visual": "throne_gold", "centro": [0, 0.184, 0.26], "tamanho": [0.03, 0.22, 0.22], "rot": [45, 0, 0], "pivo": [0, 0.184, 0.26], "grupo": "barbatana"},
+    {"nome": "barbatana2", "osso": "seg4", "visual": "throne_gold", "centro": [0, 0.161, 0.26], "tamanho": [0.03, 0.2, 0.2], "rot": [45, 0, 0], "pivo": [0, 0.161, 0.26], "grupo": "barbatana"},
+    {"nome": "barbatana3", "osso": "seg6", "visual": "throne_gold", "centro": [0, 0.129, 0.26], "tamanho": [0.03, 0.18, 0.18], "rot": [45, 0, 0], "pivo": [0, 0.129, 0.26], "grupo": "barbatana"},
+    {"nome": "patas1", "osso": "seg2", "visual": "throne_gold", "centro": [0, -0.214, 0.3], "tamanho": [0.62, 0.05, 0.12], "pivo": [0, -0.174, 0.3], "grupo": "pata"},
+    {"nome": "patas2", "osso": "seg6", "visual": "throne_gold", "centro": [0, -0.159, 0.3], "tamanho": [0.5, 0.05, 0.1], "pivo": [0, -0.119, 0.3], "grupo": "pata"}
+  ]
+}

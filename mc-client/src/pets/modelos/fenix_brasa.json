@@ -1,0 +1,28 @@
+{
+  "escala": 0.5,
+  "sombra": 0.2,
+  "pecas": [
+    {"nome": "corpo", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0, 0, -0.02], "tamanho": [0.34, 0.32, 0.5]},
+    {"nome": "peito", "visual": "bloco:minecraft:shroomlight", "centro": [0, -0.07, 0.215], "tamanho": [0.26, 0.2, 0.11], "brilho": 15},
+    {"nome": "perna_e", "visual": "bloco:minecraft:gold_block", "centro": [0.075, -0.22, 0.04], "tamanho": [0.045, 0.17, 0.045], "pivo": [0.075, -0.14, 0.04], "grupo": "perna"},
+    {"nome": "perna_d", "visual": "bloco:minecraft:gold_block", "centro": [-0.075, -0.22, 0.04], "tamanho": [0.045, 0.17, 0.045], "pivo": [-0.075, -0.14, 0.04], "grupo": "perna"},
+    {"nome": "asa_ombro_e", "visual": "bloco:minecraft:red_concrete", "centro": [0.29, 0.11, 0.02], "tamanho": [0.24, 0.035, 0.3], "pivo": [0.17, 0.11, 0.04], "grupo": "asa"},
+    {"nome": "asa_meio_e", "visual": "bloco:minecraft:orange_concrete", "centro": [0.51, 0.11, -0.005], "tamanho": [0.22, 0.03, 0.26], "pivo": [0.41, 0.11, 0.02], "grupo": "asa"},
+    {"nome": "asa_ponta_e", "visual": "bloco:minecraft:shroomlight", "centro": [0.725, 0.11, -0.06], "tamanho": [0.24, 0.025, 0.2], "rot": [0, 20, 0], "pivo": [0.62, 0.11, -0.01], "brilho": 15, "grupo": "asa"},
+    {"nome": "asa_ombro_d", "visual": "bloco:minecraft:red_concrete", "centro": [-0.29, 0.11, 0.02], "tamanho": [0.24, 0.035, 0.3], "pivo": [-0.17, 0.11, 0.04], "grupo": "asa"},
+    {"nome": "asa_meio_d", "visual": "bloco:minecraft:orange_concrete", "centro": [-0.51, 0.11, -0.005], "tamanho": [0.22, 0.03, 0.26], "pivo": [-0.41, 0.11, 0.02], "grupo": "asa"},
+    {"nome": "asa_ponta_d", "visual": "bloco:minecraft:shroomlight", "centro": [-0.725, 0.11, -0.06], "tamanho": [0.24, 0.025, 0.2], "rot": [0, -20, 0], "pivo": [-0.62, 0.11, -0.01], "brilho": 15, "grupo": "asa"},
+    {"nome": "cauda_c", "visual": "bloco:minecraft:magma_block", "centro": [0, -0.0173, -0.565], "tamanho": [0.13, 0.03, 0.66], "rot": [-10, 0, 0], "pivo": [0, 0.04, -0.24], "brilho": 15, "grupo": "cauda"},
+    {"nome": "cauda_e", "visual": "bloco:minecraft:magma_block", "centro": [0.1343, 0.0107, -0.4882], "tamanho": [0.11, 0.028, 0.56], "rot": [-6, -22, -24], "pivo": [0.03, 0.04, -0.23], "brilho": 15, "grupo": "cauda"},
+    {"nome": "cauda_d", "visual": "bloco:minecraft:magma_block", "centro": [-0.1343, 0.0107, -0.4882], "tamanho": [0.11, 0.028, 0.56], "rot": [-6, 22, 24], "pivo": [-0.03, 0.04, -0.23], "brilho": 15, "grupo": "cauda"},
+    {"nome": "chama_c", "visual": "bloco:minecraft:shroomlight", "centro": [0, -0.0833, -0.9392], "tamanho": [0.17, 0.034, 0.18], "rot": [-10, 0, 0], "pivo": [0, 0.04, -0.24], "brilho": 15, "grupo": "chama"},
+    {"nome": "chama_e", "visual": "bloco:minecraft:shroomlight", "centro": [0.2573, -0.0238, -0.7925], "tamanho": [0.17, 0.034, 0.18], "rot": [-6, -22, -24], "pivo": [0.03, 0.04, -0.23], "brilho": 15, "grupo": "chama"},
+    {"nome": "chama_d", "visual": "bloco:minecraft:shroomlight", "centro": [-0.2573, -0.0238, -0.7925], "tamanho": [0.17, 0.034, 0.18], "rot": [-6, 22, 24], "pivo": [-0.03, 0.04, -0.23], "brilho": 15, "grupo": "chama"},
+    {"nome": "cabeca", "osso": "cabeca", "visual": "bloco:minecraft:red_concrete", "centro": [0, 0.085, 0.04], "tamanho": [0.25, 0.25, 0.25]},
+    {"nome": "bico", "osso": "cabeca", "visual": "bloco:minecraft:gold_block", "centro": [0, 0.05, 0.21], "tamanho": [0.07, 0.07, 0.12], "rot": [12, 0, 0], "pivo": [0, 0.06, 0.16]},
+    {"nome": "olhos", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [0, 0.12, 0.1], "tamanho": [0.27, 0.06, 0.055], "grupo": "olho"},
+    {"nome": "crista", "osso": "cabeca", "visual": "bloco:minecraft:yellow_concrete", "centro": [0, 0.288, -0.027], "tamanho": [0.035, 0.2, 0.1], "rot": [-28, 0, 0], "pivo": [0, 0.2, 0.02], "grupo": "crista"},
+    {"nome": "crista2", "osso": "cabeca", "visual": "bloco:minecraft:orange_concrete", "centro": [0, 0.233, -0.105], "tamanho": [0.03, 0.14, 0.08], "rot": [-52, 0, 0], "pivo": [0, 0.19, -0.05], "grupo": "crista"},
+    {"nome": "ovo", "osso": "ovo", "visual": "bloco:minecraft:ochre_froglight", "centro": [0, 0.21, 0], "tamanho": [0.34, 0.42, 0.34], "brilho": 15}
+  ]
+}

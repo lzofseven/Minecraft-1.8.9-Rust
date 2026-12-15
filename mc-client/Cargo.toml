@@ -25,4 +25,9 @@ rayon.workspace = true
 flate2.workspace = true
 rodio.workspace = true
 ab_glyph = "0.2.32"
+libc = "0.2"
 zip.workspace = true
+# O som nativo da Caixa de Som: o jogo como aparelho do Spotify (ver src/spot_nativo.rs).
+librespot = { version = "0.8.0", default-features = false, features = ["rodio-backend", "rustls-tls-webpki-roots"] }
+librespot-oauth = { version = "0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
+log = "0.4"

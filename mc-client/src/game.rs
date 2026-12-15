@@ -21,7 +21,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::auth::Session;
-use crate::culling::{visible_sections, Scene};
+use crate::culling::{visible_sections, Occlusion, Scene};
 use crate::hud::{DebugInfo, Hud};
 use crate::interact::{self, Hit};
 use crate::gui_container::draw_stack;
@@ -36,10 +36,32 @@ use crate::physics::{Keys, MovePacket, Player, UseAction};
 use crate::sound::Sound;
 
 const TICK: f64 = 0.05;
-/// Seções mandadas para gerar malha por atualização.
+/// Servidor que esconde o ping na lista do TAB e responde ao `/ping <nick>` (parte do endereço).
+const SERVIDOR_COM_PING: &str = "mush";
+
+/// NPC do servidor na lista do TAB (UUID versão 2): não é jogador, não tem ping.
+fn uuid_de_npc(u: u128) -> bool {
+    (u >> 76) & 0xF == 2
+}
+
+/// De quantos em quantos ticks o resumo da caixa-preta vai para o diagnóstico de cliques (1 minuto).
+const RESUMO_TICKS: u64 = 1200;
+/// Código LWJGL do Enter (`Keyboard.KEY_RETURN`): com o Mush Overlay na tela, abre a busca de jogador.
+const ENTER_LWJGL: i32 = 28;
+/// `MINE_RS_TEST_TAB`: os bits de versão 4 e variante IETF das UUIDs dos jogadores de mentira.
+const TAB_TESTE_V4: u128 = 0x0000_0000_0000_4000_8000_0000_0000_0000;
+/// Limites para preparar snapshots na thread principal e para a fila de trabalhadores.
+const MESH_BATCH: usize = 8;
 const MESH_BUDGET: usize = 64;
 /// Ticks atrasados recuperados de uma vez (como o jogo original).
 const MAX_CATCH_UP: u32 = 10;
+/// Caixa-preta: raio, em blocos, das mudanças de bloco registradas em volta do jogador.
+const BLOCO_PERTO: f64 = 6.0;
+
+fn hit_strength(config: &crate::lzcfg::LzConfig) -> Option<f32> {
+    config.bool("mod_hitcolor", "enabled", false)
+        .then(|| config.float("mod_hitcolor", "strength", 30.0).clamp(0.0, 100.0) / 100.0)
+}
 
 pub struct Options {
     /// `None` abre o menu de servidores.
@@ -61,8 +83,64 @@ pub struct Options {
 #[derive(Default)]
 struct TestOpts {
     keys: Keys,
+    /// Teclas com janela de ticks (`MINE_RS_TEST_KEYS=space@60-61`): presas de `a` até antes de `b`.
+    janelas: Vec<(Keys, u64, u64)>,
     swing: bool,
     use_item: bool,
+    /// `MINE_RS_TEST_FOTOS=tick:nome,...` (com `MINE_RS_PRINT_DIR` e `MINE_RS_FORA_DA_TELA`): os ticks param no
+    /// tick pedido, o quadro vira `<nome>.png` e o jogo segue; depois da última, fecha. Prints exatos de um estado
+    /// (a aterrissagem, o meio de um salto) sem depender do relógio.
+    fotos: std::collections::VecDeque<(u64, String)>,
+    /// Quadros desenhados com os ticks parados (a foto espera as malhas assentarem).
+    parado_ha: u32,
+    /// `MINE_RS_TEST_MORTE_EM=tick`: o jogador morre nesse tick (morrer com o chat aberto, nos prints).
+    morte_em: Option<u64>,
+    /// `MINE_RS_TEST_EXPLOSAO=tnt@tick,fireball@tick,...`: um S27 de teste (TNT força 4, fireball 2, como no Mush)
+    /// nesse tick, em `MINE_RS_TEST_EXPLOSAO_POS=x,y,z` ou 7 blocos à frente dos pés; com
+    /// `MINE_RS_TEST_EXPLOSAO_CADA=n` a primeira se repete a cada `n` ticks (vídeo e medição).
+    explosoes: Vec<(u64, f32)>,
+    explosao_pos: Option<DVec3>,
+    explosao_cada: Option<u64>,
+    /// `MINE_RS_TEST_BURACO=tick`: um abate de teste nesse tick pelo mesmo caminho da rede (o seu golpe e um S19 de
+    /// morte no jogador do mundo de teste mais perto, ex. o `pe` do `MINE_RS_TEST_CADAVER`); sem jogador, o buraco
+    /// nasce em `MINE_RS_TEST_BURACO_POS=x,y,z` (pés) ou 6 blocos à frente. `MINE_RS_TEST_BURACO_CADA=n` repete
+    /// a cada `n` ticks nesse lugar (vídeo e medição).
+    buraco: Option<u64>,
+    buraco_pos: Option<DVec3>,
+    buraco_cada: Option<u64>,
+    /// `MINE_RS_TEST_ANZOL=tick[:dono=id][:preso=id]`: o anzol lançado por um servidor de mentira.
+    anzol: Option<crate::naovivas::TestHook>,
+}
+
+/// Quadros com os ticks parados antes de cada foto do `MINE_RS_TEST_FOTOS`.
+const QUADROS_ANTES_DA_FOTO: u32 = 3;
+
+/// As teclas de uma lista de nomes do `MINE_RS_TEST_KEYS`.
+fn teclas_de(nomes: &[&str]) -> Keys {
+    let has = |k: &str| nomes.contains(&k);
+    Keys { forward: has("w"), back: has("s"), left: has("a"), right: has("d"), jump: has("space"), sneak: has("shift"), sprint: has("ctrl") }
+}
+
+impl TestOpts {
+    /// As teclas presas no tick: as fixas mais as das janelas que valem agora.
+    fn keys_em(&self, tick: u64) -> Keys {
+        let mut k = self.keys;
+        for (j, _, _) in self.janelas.iter().filter(|(_, a, b)| (*a..*b).contains(&tick)) {
+            k.forward |= j.forward;
+            k.back |= j.back;
+            k.left |= j.left;
+            k.right |= j.right;
+            k.jump |= j.jump;
+            k.sneak |= j.sneak;
+            k.sprint |= j.sprint;
+        }
+        k
+    }
+
+    /// Os ticks estão parados esperando uma foto?
+    fn congelado(&self, tick: u64) -> bool {
+        self.fotos.front().is_some_and(|(t, _)| tick >= *t)
+    }
 }
 
 type Key = (i32, i32, i32);
@@ -83,7 +161,7 @@ macro_rules! penv {
 
 struct MeshDone {
     key: Key,
-    version: u32,
+    version: u64,
     mesh: MeshData,
 }
 
@@ -101,11 +179,20 @@ struct Prof {
     quadros: u32,
     total_us: u128,
     us: [u128; SECOES.len()],
+    /// Parte da seção "render": cada etapa do `Renderer::render` (`mc_render::cpu_tempo`).
+    render_us: [u128; mc_render::cpu_tempo::ETAPAS.len()],
 }
 
 impl Prof {
     fn new() -> Self {
-        Self { on: std::env::var_os("MINE_RS_STATS").is_some(), since: Instant::now(), quadros: 0, total_us: 0, us: [0; SECOES.len()] }
+        Self { on: std::env::var_os("MINE_RS_STATS").is_some(), since: Instant::now(), quadros: 0, total_us: 0, us: [0; SECOES.len()], render_us: [0; mc_render::cpu_tempo::ETAPAS.len()] }
+    }
+
+    /// Soma as etapas do `render` lidas do renderer.
+    fn add_render(&mut self, etapas: [Duration; mc_render::cpu_tempo::ETAPAS.len()]) {
+        for (s, d) in self.render_us.iter_mut().zip(etapas) {
+            *s += d.as_micros();
+        }
     }
 
     /// Soma o tempo da seção `secao` desde `t`.
@@ -138,11 +225,15 @@ impl Prof {
             for (nome, us) in SECOES.iter().zip(self.us) {
                 linha += &format!(" {nome} {:.2}", us as f32 / n);
             }
+            for (nome, us) in mc_render::cpu_tempo::ETAPAS.iter().zip(self.render_us) {
+                linha += &format!(" r.{nome} {:.3}", us as f32 / n);
+            }
             println!("{linha}");
             self.since = Instant::now();
             self.quadros = 0;
             self.total_us = 0;
             self.us = [0; SECOES.len()];
+            self.render_us = [0; mc_render::cpu_tempo::ETAPAS.len()];
         }
     }
 }
@@ -151,10 +242,10 @@ struct Game {
     server: String,
     name: String,
     session: Option<Session>,
-    /// Login Microsoft em andamento (código de dispositivo).
-    login_rx: Option<mpsc::Receiver<crate::msa::Event>>,
     menu: crate::menu::Menu,
     stdin_rx: mpsc::Receiver<String>,
+    /// Login Microsoft em andamento (código de dispositivo).
+    login_rx: Option<mpsc::Receiver<crate::msa::Event>>,
     next_favicon: u32,
     table: Arc<BlockTable>,
     atlas: Option<(AtlasImage, Vec<u8>)>,
@@ -179,28 +270,62 @@ struct Game {
     target: Option<Hit>,
     /// Entidade mirada: id e ponto atingido (relativo aos pés dela).
     target_entity: Option<(i32, DVec3)>,
-    /// Quebrando: posição, face e progresso (0..1).
-    digging: Option<((i32, i32, i32), u8, f32)>,
-    dig_delay: u32,
-    left_down: bool,
-    right_down: bool,
-    /// `KeyBinding.pressTime` do ataque e do uso: cliques ainda não processados pelo `runTick`.
-    attack_presses: u32,
-    use_presses: u32,
-    /// `keyBindPickBlock.pressTime` (clique do meio por padrão).
-    pick_presses: u32,
-    /// OptiFine (optionsof.txt) do jogador.
-    visuals: crate::visuals::Visuals,
+    /// `PlayerControllerMP` + os cliques do `runTick` e as teclas de ataque, usar e escolher bloco (`KeyBinding`).
+    controle: crate::controle::Controle,
+    /// Botão esquerdo físico segurado, para as telas que arrastam (sliders do menu de módulos).
+    gui_left_down: bool,
+    /// O jogador abriu uma tela pelas teclas do runTick desde o último tick (ver `tick_cliques`).
+    tela_pelo_jogador: bool,
+    diag_cliques: crate::diag_cliques::DiagCliques,
+    /// OptiFine (optionsof.txt) e módulos visuais do LzTweaks do jogador.
+    visuals: crate::lzcfg::Visuals,
+    /// Toggle Sneak, Auto Text, Zoom, Perspective e contorno do bloco (mods do lzofseven).
+    lz: crate::lzmods::LzMods,
+    /// HUDs de armadura e ping do LzTweaks e a fonte Inter deles.
+    lz_huds: crate::lzhud::LzHuds,
+    lz_font: Option<crate::lzhud::LzFont>,
+    /// Estado dos módulos que os HUDs mostram (cliques, cronômetro, sessão, alcance, combo, corrida alternada).
+    lz_feat: crate::lzfeatures::LzFeatures,
+    /// `lz_interface`: vidro ligado e os multiplicadores (espessura, refração, desfoque, brilho).
+    lz_glass: (bool, [f32; 4]),
+    /// Ícone (`pack.png`) do pacote de recursos de cima no atlas: (nome do pacote, casa).
+    lz_pack_icon: Option<(String, Option<u32>, u32)>,
     /// `WorldClient.getWorldBorder` (S44).
     border: crate::border::WorldBorder,
+    /// Mush Overlay do LzTweaks e as fontes do `Ui` dele.
+    mush: Option<crate::mush::MushOverlay>,
+    /// Ping dos jogadores perguntado pelo `/ping` (servidores que mandam 0 na lista do TAB).
+    ping_tab: crate::ping_tab::PingTab,
+    mush_fonts: Option<crate::mush::MushFonts>,
+    /// `ConfigScreen` aberta e o filtro que fica entre aberturas; a tecla `key.lztweaks.config` (RSHIFT).
+    lz_menu: Option<crate::lzmenu::LzMenu>,
+    lz_menu_filter: usize,
+    lz_menu_section: usize,
+    /// `Performance` benchmark: início, tempos de quadro e o resultado.
+    bench: Option<(Instant, Vec<f32>, Instant)>,
+    /// `MINE_RS_ROTA` / `MINE_RS_ROTA_POSE` no mundo de teste: trajeto fixo de benchmark (`crate::rota`).
+    rota: Option<crate::rota::Rota>,
+    /// Últimos ~20 s do movimento; grava sozinha quando o servidor puxa o jogador de volta (`crate::caixa_preta`).
+    caixa: crate::caixa_preta::CaixaPreta,
+    bench_result: String,
+    lz_menu_key: i32,
+    /// Última leitura da memória para o menu (uma vez por segundo).
+    lz_mem_at: Option<Instant>,
+    /// Mundo de teste: a pose do menu do RSHIFT a abrir quando o renderer existir.
+    test_lzmenu: Option<String>,
+    test_mush_busca: Option<String>,
+    /// Mundo de teste: o mouse parado neste ponto da GUI (o Xvfb manda a posição do ponteiro de verdade por cima).
+    test_mouse: Option<(f32, f32)>,
     /// `renderViewEntity` vinda do S43 (`None` = o próprio jogador).
     view_entity: Option<i32>,
-    /// `PlayerControllerMP.currentBlock`, `currentItemHittingBlock` e `stepSoundTickCounter`.
-    current_block: (i32, i32, i32),
-    dig_item: Option<mc_protocol::nbt::Slot>,
-    dig_step: f32,
-    /// `PlayerControllerMP.currentPlayerItem`: o slot que o servidor conhece (C09 só no sync).
-    current_player_item: u8,
+    /// LzTweaks `inventario`.
+    inv_tweaks: crate::lzcfg::InventoryTweaks,
+    waypoints: crate::waypoints::Waypoints,
+    closing_connections: Vec<std::thread::JoinHandle<()>>,
+    /// Login de novo na conta Microsoft em andamento (tela de erro → "Entrar de novo na conta").
+    relogin: Option<mpsc::Receiver<crate::sessao::Evento>>,
+    /// Último valor visto de `sessao::precisa_entrar` (a tela de erro ganha o botão quando muda).
+    precisa_entrar: bool,
     /// Slot e item (id, dano) do uso em andamento: trocar a mão cancela o uso (`clearItemInUse`).
     use_slot: Option<(u8, i16, i16)>,
     /// Rachaduras de outras entidades (S25): entidade -> (bloco, estágio, tick em que chegou).
@@ -209,9 +334,40 @@ struct Game {
     board_dirty: bool,
     /// `MINE_RS_PRINT_DIR`: pasta onde o teste pede capturas da GPU.
     print_dir: Option<std::path::PathBuf>,
-    right_delay: u32,
-    /// `Minecraft.leftClickCounter`: depois de bater no ar, 10 ticks sem bater de novo segurando o botão.
-    left_click_counter: u32,
+    /// `mod_aura`: o efeito em volta do próprio jogador; as auras novas (estado, enxame) e as clássicas (partículas
+    /// do jogo). `mod_trilha`: o rastro no caminho. O atlas dos sprites de brilho (auras novas e trilha) é criado na
+    /// primeira vez que um deles aparece.
+    aura: crate::aura::AuraCfg,
+    aura_fx: Box<crate::aura::Aura>,
+    aura_classica: Box<crate::aura::classica::Classica>,
+    trilha: crate::aura::trilha::TrilhaCfg,
+    trilha_fx: Box<crate::aura::trilha::Trilha>,
+    aura_tex: Option<u32>,
+    /// `mod_pet`: o bichinho que segue o próprio jogador (só visual, só no cliente).
+    pet: crate::pets::PetCfg,
+    pets: Box<crate::pets::Pets>,
+    /// O braço começou um golpe desde o último tick dos pets.
+    pet_golpe: bool,
+    /// O Spotify da Caixa de Som (thread própria, nasce no primeiro uso) e a tela de música aberta.
+    spot: crate::spot::Spot,
+    musica: Option<Box<crate::spot_gui::Tela>>,
+    /// A vaga da capa no atlas da interface e a troca de capa já enviada.
+    spot_capa: Option<(u32, u32)>,
+    /// `mod_explosoes`: o efeito próprio das explosões (gatilho no S27); usa o mesmo atlas de brilho da aura.
+    explosao: crate::explosao::ExplosaoCfg,
+    explosao_fx: Box<crate::explosao::Explosoes>,
+    /// Mod Buraco negro (LzTweaks): quem você mata vira um buraco negro.
+    buraco: crate::buraco_negro::BuracoCfg,
+    buraco_fx: Box<crate::buraco_negro::Buracos>,
+    /// O olho da câmera no último quadro (F5 e espectador incluídos): de onde se mede se o buraco está à vista.
+    buraco_olho: DVec3,
+    /// Animações de abate (vidro, poeira, glitch, supernova) de quem você matou.
+    abate: crate::abate::AbateCfg,
+    abate_fx: Box<crate::abate::Abates>,
+    /// Lote de partículas do quadro, reaproveitado (os vetores mantêm a capacidade entre quadros).
+    particle_batch: mc_render::ParticleBatch,
+    /// Linhas dos anzóis do quadro: o buffer volta depois do `render` e é limpo sem desalocar no próximo.
+    fishing_geo: mc_world::mesh::Geometry,
     /// Hora do dia (ticks); negativa = parada pelo servidor.
     time_of_day: i64,
     /// `thePlayer.dimension`: o S07 na mesma dimensão não troca o mundo.
@@ -230,10 +386,8 @@ struct Game {
     grabbed: bool,
     /// Como o mouse fica preso nesta plataforma (centro da janela e botões do dispositivo).
     captura: crate::captura::Captura,
-    shift_held: bool,
+    shift_keys: [bool; 2],
     ctrl_held: bool,
-    /// `EntityPlayer.isPlayerSleeping` do jogador local (S0A dele liga, animação 2 desliga).
-    sleeping: bool,
     /// O `GuiSleepMP` está aberto (é o chat do `hud` mais o botão de acordar).
     sleep_gui: bool,
     spawned: bool,
@@ -248,9 +402,14 @@ struct Game {
     prof: Prof,
     mesh_tx: mpsc::Sender<MeshDone>,
     mesh_rx: mpsc::Receiver<MeshDone>,
-    versions: HashMap<Key, u32>,
+    versions: HashMap<Key, u64>,
+    next_mesh_version: u64,
+    /// Somente as seções de blocos alterados precisam aparecer no quadro atual.
+    edited_sections: HashSet<Key>,
     /// Visibilidade de cada seção com malha (`MeshData::visibility`); a BFS de `culling` lê daqui.
-    vis: HashMap<Key, SetVisibility>,
+    vis: mc_world::Mapa<Key, SetVisibility>,
+    /// Memória da BFS de visibilidade, reaproveitada a cada quadro (`culling::Bfs`).
+    bfs: crate::culling::Bfs,
     /// Opção "LOD": nível da malha de cada seção (sem entrada = malha cheia) e a coluna do jogador e o estado da
     /// opção da última revisão dos níveis.
     lod_levels: HashMap<Key, u8>,
@@ -272,6 +431,15 @@ struct Game {
     hide_gui: bool,
     /// `RenderManager.debugBoundingBox` (F3+B).
     debug_boxes: bool,
+    /// `Display.isActive` e o `lz_desempenho` (limites de FPS do `FrameCap`).
+    focused: bool,
+    /// Blur do LzTweaks ativo desde (`Blur.openedAt`).
+    lz_blur_at: Option<Instant>,
+    /// Retrovisor: quadros contados (`every`), o jogador acompanhado e um lote de GUI vazio para o passe dele.
+    rear_frame: u32,
+    rear_tracked: Option<crate::entity_net::Uuid>,
+    rear_ui: Option<mc_render::ui::UiBatch>,
+    perf: crate::lzcfg::Perf,
     exit_reason: Option<String>,
     sound: Sound,
     particles: crate::particles::Particles,
@@ -298,7 +466,12 @@ enum PackEvent {
 pub fn run(opts: Options) -> Result<(), BoxErr> {
     let mut jar = Jar::open(&opts.jar)?;
     crate::res::install(jar.clone());
+    // options.txt e servers.dat próprios, semeados uma vez com os da instância Java (o original fica intacto).
     let dir = crate::settings::config_dir();
+    if let Some(java) = mc_render::resources::minecraft_dir() {
+        crate::settings::seed_copy(&java.join("options.txt"), &dir.join("options.txt"));
+        crate::settings::seed_copy(&java.join("servers.dat"), &dir.join("servers.dat"));
+    }
     let mut settings = crate::settings::Settings::load(&dir.join("options.txt"));
     // Pacotes de recursos do options.txt por cima do padrão, antes de ler qualquer textura.
     let chosen = crate::packs::selected(&mut settings);
@@ -308,8 +481,12 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     if !chosen.is_empty() {
         println!("pacotes de recursos: {}", chosen.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", "));
     }
+    let visuals = crate::lzcfg::Visuals::load();
     let mut table = BlockTable::with_models(&mut |p| jar.bytes(p));
-    table.set_fancy_leaves(settings.fancy_graphics);
+    if visuals.connected_textures {
+        crate::connected_textures::load(&mut jar, &mut table);
+    }
+    table.set_fancy_leaves(visuals.fancy_leaves(settings.fancy_graphics));
     let table = Arc::new(table);
     let (atlas, missing) = build_atlas(&mut jar, &table.textures)?;
     let atlas_tile = atlas.tile;
@@ -320,15 +497,28 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     println!("{} texturas carregadas de {}", table.textures.len(), opts.jar.display());
 
     crate::lang::install(&settings.language, crate::lang::en_us_text().as_deref());
-    let view = settings.render_distance.clamp(2, 32) as u8;
-    let net = if opts.test_world { None } else { opts.server.as_ref().map(|s| net::start(s.clone(), opts.name.clone(), opts.session.clone(), view)) };
+    // Tema único: Clássico e Grafite saíram; o cfg passa a dizer Vidro (o Mush lê o mesmo `tema`).
+    if let Err(e) = crate::lzcfg::LzConfig::migrate() {
+        eprintln!("lztweaks.cfg: não deu para migrar o tema ({e})");
+    }
+    let lzc = crate::lzcfg::LzConfig::load();
+    let record_replay = lzc.bool("mod_replay", "enabled", false);
+    let net = if opts.test_world { None } else { opts.server.as_ref().map(|s| net::start(s.clone(), opts.name.clone(), opts.session.clone(), record_replay)) };
     let screen = match &opts.server {
         Some(s) => crate::menu::Screen::Connecting(s.clone()),
         None if opts.login => crate::menu::Screen::Login,
         None => crate::menu::Screen::MainMenu,
     };
     let lang_code = settings.language.clone();
+    let waypoints = crate::waypoints::Waypoints::from_options(&settings.extra);
     let mut menu = crate::menu::Menu::new(screen.clone(), settings, dir.join("servers.dat"));
+    menu.session = opts.session.clone();
+    menu.servidor = opts.server.clone().unwrap_or_default();
+    // A sessão do lançador vence em 24 h: renova em segundo plano enquanto o jogo estiver aberto.
+    if let Some(s) = &opts.session {
+        crate::sessao::vigiar(s);
+    }
+    menu.sair_com_ctrl = lzc.bool(crate::menu::SAIR_CTRL_CFG.0, crate::menu::SAIR_CTRL_CFG.1, crate::menu::SAIR_CTRL_CFG.2);
     menu.show(screen);
     menu.account = if opts.login { String::new() } else { opts.session.as_ref().map_or(opts.name.clone(), |s| s.name.clone()) };
     menu.login_status = opts.login_error.iter().cloned().collect();
@@ -339,6 +529,11 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     match std::env::var("MINE_RS_TELA").as_deref() {
         Ok("pausa") => menu.show(crate::menu::Screen::Pause),
         Ok("conectando") => menu.show(crate::menu::Screen::Connecting(String::new())),
+        // Tela de erro de join como a da sessão vencida (o botão "Entrar de novo" aparece se a renovação falhar).
+        Ok("erro-sessao") => {
+            menu.servidor = "mush.gay".into();
+            menu.show(crate::menu::Screen::Disconnected("connect.failed".into(), "a Mojang recusou a sessão mesmo renovada (HTTP 403); clique em \"Reconectar\"".into()));
+        }
         Ok("opcoes") => menu.show(crate::menu::Screen::Options),
         Ok("video") => menu.show(crate::menu::Screen::Video),
         Ok("pacotes") => {
@@ -371,9 +566,9 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         // Com sessão, o nome é o do perfil (o mesmo do login), não o --name.
         name: opts.session.as_ref().map_or(opts.name, |s| s.name.clone()),
         session: opts.session,
-        login_rx: None,
         menu,
         stdin_rx,
+        login_rx: None,
         next_favicon: mc_render::ui::ITEM_SLOTS - 1,
         table,
         atlas: Some((atlas, ui_rgba)),
@@ -391,26 +586,64 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         tab_heads: Vec::new(),
         target: None,
         target_entity: None,
-        digging: None,
-        dig_delay: 0,
-        left_down: false,
-        right_down: false,
-        attack_presses: 0,
-        use_presses: 0,
-        pick_presses: 0,
+        controle: crate::controle::Controle::default(),
+        gui_left_down: false,
+        tela_pelo_jogador: false,
+        diag_cliques: crate::diag_cliques::DiagCliques::new(),
         print_dir: std::env::var_os("MINE_RS_PRINT_DIR").map(std::path::PathBuf::from),
-        visuals: crate::visuals::Visuals::load(),
+        inv_tweaks: crate::lzcfg::InventoryTweaks::from(&crate::lzcfg::LzConfig::load()),
+        waypoints,
+        closing_connections: Vec::new(),
+        relogin: None,
+        precisa_entrar: false,
+        visuals,
+        lz: Default::default(),
+        lz_huds: crate::lzhud::LzHuds::empty(),
+        lz_feat: Default::default(),
+        lz_glass: (true, [1.0; 4]),
+        lz_pack_icon: None,
+        lz_font: None,
         border: Default::default(),
+        mush: None,
+        ping_tab: crate::ping_tab::PingTab::default(),
+        mush_fonts: None,
+        lz_menu: None,
+        lz_menu_filter: 0,
+        lz_menu_section: 0,
+        bench: None,
+        rota: None,
+        caixa: crate::caixa_preta::CaixaPreta::new(if crate::diag_cliques::ligado() { crate::settings::config_dir().join("caixa-preta") } else { std::path::PathBuf::new() }),
+        bench_result: "Nenhuma medição ainda.".to_string(),
+        lz_menu_key: 54,
+        lz_mem_at: None,
+        test_lzmenu: None,
+        test_mush_busca: None,
+        test_mouse: None,
         view_entity: None,
-        current_block: (-1, -1, -1),
         break_anims: HashMap::new(),
         board_dirty: true,
-        dig_item: None,
-        dig_step: 0.0,
-        current_player_item: 0,
         use_slot: None,
-        left_click_counter: 0,
-        right_delay: 0,
+        aura: crate::aura::AuraCfg::from(&crate::lzcfg::LzConfig::load()),
+        aura_fx: Default::default(),
+        aura_classica: Default::default(),
+        trilha: crate::aura::trilha::TrilhaCfg::from(&crate::lzcfg::LzConfig::load()),
+        trilha_fx: Default::default(),
+        aura_tex: None,
+        pet: crate::pets::PetCfg::from(&crate::lzcfg::LzConfig::load()),
+        pets: Default::default(),
+        pet_golpe: false,
+        spot: Default::default(),
+        musica: None,
+        spot_capa: None,
+        explosao: crate::explosao::ExplosaoCfg::from(&crate::lzcfg::LzConfig::load()),
+        explosao_fx: Default::default(),
+        buraco: crate::buraco_negro::BuracoCfg::from(&crate::lzcfg::LzConfig::load()),
+        buraco_fx: Default::default(),
+        buraco_olho: DVec3::ZERO,
+        abate: crate::abate::AbateCfg::from(&crate::lzcfg::LzConfig::load()),
+        abate_fx: Default::default(),
+        particle_batch: Default::default(),
+        fishing_geo: Default::default(),
         time_of_day: 6000,
         dimension: 0,
         atmos: Default::default(),
@@ -424,9 +657,8 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         keys: HashSet::new(),
         grabbed: false,
         captura: crate::captura::Captura::default(),
-        shift_held: false,
+        shift_keys: [false; 2],
         ctrl_held: false,
-        sleeping: false,
         sleep_gui: false,
         spawned: false,
         terrain_ticks: 0,
@@ -439,7 +671,10 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         mesh_tx,
         mesh_rx,
         versions: HashMap::new(),
-        vis: HashMap::new(),
+        next_mesh_version: 0,
+        edited_sections: HashSet::new(),
+        vis: Default::default(),
+        bfs: Default::default(),
         lod_levels: HashMap::new(),
         lod_seen: None,
         far: crate::far::Far::default(),
@@ -452,6 +687,12 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         difficulty: 2,
         hide_gui: false,
         debug_boxes: false,
+        focused: true,
+        lz_blur_at: None,
+        rear_frame: 0,
+        rear_tracked: None,
+        rear_ui: None,
+        perf: Default::default(),
         exit_reason: None,
         sound,
         particles: crate::particles::Particles::default(),
@@ -465,19 +706,47 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         pack_rx,
         pack_gen: 0,
     };
-    if opts.test_world {
-        game.start_test_world();
-    }
     // Só para prints dos tile entities sem servidor: MINE_RS_MUNDO=tiles.
     if std::env::var("MINE_RS_MUNDO").as_deref() == Ok("tiles") {
         crate::tile_entities::demo(&mut game.world, &mut game.tiles, &mut game.player);
         game.spawned = true;
         game.menu.screen = crate::menu::Screen::None;
     }
-    // OptiFine do jogador vale para o céu, a câmera e o HUD.
+    // OptiFine/LzTweaks do jogador valem para o céu, a câmera e o HUD.
     game.atmos.vis = game.visuals;
     game.hud.vis = game.visuals;
     game.camera.dynamic_fov = game.visuals.dynamic_fov;
+    game.camera.hurtcam = game.visuals.hurtcam;
+    game.particles.hidden = game.visuals.hidden_particles;
+    game.inv.center = game.inv_tweaks.center;
+    game.lz = crate::lzmods::LzMods::from(&lzc, &game.menu.settings);
+    game.entities.tnt_timer = lzc.bool("mod_tnttimer", "enabled", false);
+    game.entities.hit_strength = hit_strength(&lzc);
+    game.entities.name_style = crate::lzcfg::NameStyle::from(&lzc, "mod_nametags");
+    game.entities.own_style = crate::lzcfg::NameStyle::from(&lzc, "mod_ownnametag");
+    game.entities.ping_style = crate::lzcfg::NameStyle::ping_above(&lzc);
+    game.lz_huds = crate::lzhud::LzHuds::from(&lzc);
+    game.hud.lz_vanilla = crate::lzcfg::VanillaHud::from(&lzc);
+    game.lz_perf(&lzc);
+    game.apply_lz_glass(&lzc);
+    let (mush_key, busca_key) = mush_keys(&game.menu.settings);
+    if lzc.present() {
+        game.lz_menu_key = game.menu.settings.extra.iter().find(|(k, _)| k == "key_key.lztweaks.config").and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(54);
+    } else {
+        game.lz_menu_key = 0;
+    }
+    game.mush = crate::mush::MushCfg::from(&lzc, mush_key, busca_key).map(crate::mush::MushOverlay::new);
+    if game.mush.is_some() {
+        game.mush_fonts = crate::mush::MushFonts::load();
+    }
+    let needs_font = game.lz_huds.needs_font() || game.hud.lz_scoreboard.as_ref().is_some_and(|m| !m.mc_font);
+    if needs_font {
+        game.lz_font = crate::lzhud::LzFont::load();
+    }
+    // Depois dos mods: as mensagens de teste do chat passam pelo Auto GG e pelo Ocultar nick.
+    if opts.test_world {
+        game.start_test_world();
+    }
     // Só para prints: mundo plano local com blocos que soltam partículas, sem servidor.
     if std::env::var_os("MINE_RS_DEMO_PARTICULAS").is_some() {
         game.demo_particles_world();
@@ -495,6 +764,10 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now()));
     event_loop.run_app(&mut game)?;
+    game.stop_net();
+    for worker in game.closing_connections.drain(..) {
+        let _ = worker.join();
+    }
     game.far.save(true);
     if let Some(r) = game.exit_reason {
         let detail = crate::hud::plain(&r);
@@ -514,6 +787,11 @@ impl Game {
         use crate::test_world::{env, held};
         self.world = crate::test_world::build();
         self.far.set_world(Some(crate::far::world_dir(&crate::setup::data_dir(), "teste", 0, (0, 0))), None);
+        // MINE_RS_TEST_HORA=<ticks>: hora fixa no mundo de teste (sombras do shaderpack com o sol inclinado).
+        if let Some(h) = std::env::var("MINE_RS_TEST_HORA").ok().and_then(|v| v.parse::<i64>().ok()) {
+            self.time_of_day = -h.abs().max(1);
+            self.atmos.set_time(self.time_of_day);
+        }
         // Id do próprio jogador no mundo de teste (o anzol de MINE_RS_TEST_OBJ aponta para ele).
         self.entities.own_id = Some(-2);
         let cols: Vec<(i32, i32)> = self.world.columns.keys().copied().collect();
@@ -526,6 +804,10 @@ impl Game {
             .and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
             .unwrap_or((0.0, 10.0));
         self.player.teleport(DVec3::new(0.5, 64.0, 0.5), yaw, pitch);
+        // O corpo nasce alinhado ao olhar (o `teleport` não mexe nele, como o S08): sem isso ele ficaria até 75° de
+        // lado, e os prints do que vai nas costas (capa, asas da Aura) sairiam de perfil.
+        self.player.render_yaw_offset = yaw;
+        self.player.prev_render_yaw_offset = yaw;
         self.player.allow_flying = true;
         // MINE_RS_TEST_ALTURA=y: voando nessa altura (prints de longe).
         if let Some(y) = env("ALTURA").and_then(|v| v.parse::<f64>().ok()) {
@@ -541,6 +823,23 @@ impl Game {
         self.hud.tab.heads = true;
         if let Some(v) = env("TAB") {
             self.test_tab(&v);
+        }
+        // MINE_RS_TEST_PLACAR=1: placar lateral no estilo do Mush e a vida abaixo do nome dos "Inimigo<n>"
+        // (jogadores 249 do MINE_RS_TEST_MOBS).
+        if env("PLACAR").is_some() {
+            let sb = &mut self.hud.scoreboard;
+            sb.objectives.insert("lado".into(), "§e§lBED WARS".into());
+            sb.sidebar = Some("lado".into());
+            let lines = ["§703/11/26", " ", "§fNovo diamante em §a0:42", "  ", "§c§lV §fVermelho §a✔", "§9§lA §fAzul §a✔", "§a§lV §fVerde §c✘", "   ", "§ewww.mush.com.br"];
+            for (i, l) in lines.iter().enumerate() {
+                sb.scores.entry("lado".into()).or_default().insert(l.to_string(), (lines.len() - i) as i32);
+            }
+            sb.objectives.insert("vida".into(), "§c❤".into());
+            sb.below_name = Some("vida".into());
+            for n in 0..12 {
+                sb.scores.entry("vida".into()).or_default().insert(format!("Inimigo{n}"), 20 - n as i32);
+            }
+            self.board_dirty = true;
         }
         // MINE_RS_TEST_MAPA=id: um 0x34 de teste com faixas de cores e dois ícones (tipo 0 e tipo 1).
         if let Some(id) = env("MAPA").and_then(|v| v.parse().ok()) {
@@ -575,6 +874,32 @@ impl Game {
         }
         if let Some(m) = env("OBJ") {
             self.entities.spawn_test_objects(&m);
+        }
+        // MINE_RS_TEST_CADAVER=s,o,n,l,x,mush,morte:10,pe: jogadores deitados pelo S0A (ver `spawn_test_cadaver`).
+        // MINE_RS_TEST_ABATE=vidro:1.2,poeira,...: as vítimas de MINE_RS_TEST_MOBS (ids -100, -101...) morrem com esses
+        // estilos (com `:segundos`, presos nessa idade). Ver `Abates::agendar_teste`.
+        if let Some(m) = env("ABATE") {
+            let olho = self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0);
+            self.abate_fx.agendar_teste(&m, olho.as_vec3());
+        }
+        if let Some(m) = env("CADAVER") {
+            self.entities.spawn_test_cadaver(&m, &mut self.world);
+        }
+        // MINE_RS_TEST_DEITADO=x,y,z[,s|o|n|l]: o S0A do próprio jogador no bloco (com a cama virada para o lado dado).
+        if let Some(m) = env("DEITADO") {
+            let v: Vec<&str> = m.split(',').map(str::trim).collect();
+            let n = |i: usize| v.get(i).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+            let bed = (n(0), n(1), n(2));
+            if let Some(f) = v.get(3).and_then(|f| crate::cama::Facing::from_letter(f)) {
+                let (dx, dz) = f.offset();
+                self.world.set_block(bed.0, bed.1, bed.2, crate::cama::BED << 4 | f.meta() | 8);
+                self.world.set_block(bed.0 - dx, bed.1, bed.2 - dz, crate::cama::BED << 4 | f.meta());
+            }
+            self.own_sleep(bed);
+        }
+        // MINE_RS_TEST_SENTADO=npc[:yaw],marcador,voando,eu: jogadores montados em armor stands pelo 0x1B.
+        if let Some(m) = env("SENTADO") {
+            self.entities.spawn_test_seated(&m, &mut self.player);
         }
         // MINE_RS_TEST_LACO=bx,by,bz: nó de coleira no bloco, uma vaca presa a ele e um porco preso ao jogador.
         if let Some(m) = env("LACO") {
@@ -614,11 +939,22 @@ impl Game {
             self.inv.env = self.inv_env();
             self.inv.open_own();
         }
+        // MINE_RS_TEST_PAUSA=pausa|pausa-ctrl|servidores: menu de pausa no mundo de teste (com o Ctrl seguro), ou a
+        // lista de servidores aberta por ele.
+        if let Some(tela) = env("PAUSA") {
+            self.menu.show(crate::menu::Screen::Pause);
+            self.ctrl_held = tela == "pausa-ctrl";
+            if tela == "servidores" {
+                self.menu.open(crate::menu::Screen::ServerList);
+            }
+        }
         // MINE_RS_TELA_ESPECIAL=placa|placa_parede|livro|livro_edit|livro_assinar|cama: abre a tela no mundo de teste.
         if let Ok(name) = std::env::var("MINE_RS_TELA_ESPECIAL") {
             let hand = 36 + self.hud.selected as usize;
             if crate::gui_special::test_hook(&mut self.inv, &name, &self.name, hand) {
-                self.sleeping = true;
+                // A tela de dormir só existe deitado: o S0A no bloco do jogador (sem cama).
+                let p = self.player.pos;
+                self.own_sleep((crate::mth::floor(p.x), crate::mth::floor(p.y), crate::mth::floor(p.z)));
             }
         }
         if let Some(spec) = env("HUD") {
@@ -627,66 +963,98 @@ impl Game {
         // MINE_RS_TEST_CHAT=demo|@arquivo: mensagens JSON do servidor; MINE_RS_TEST_CHAT_OPEN=texto abre o chat.
         for json in crate::test_world::chat_messages() {
             let comp = crate::chat::Component::from_json(&json);
-            self.hud.add_chat(&mut self.ui, &comp);
+            self.receive_chat(comp, 0);
         }
         if let Some(prefix) = env("CHAT_OPEN") {
             self.hud.open_chat(if prefix == "1" { "" } else { &prefix });
         }
         self.camera.third_person = env("VIEW").and_then(|v| v.parse().ok()).unwrap_or(0);
+        self.hide_gui = env("F1").is_some();
+        // MINE_RS_TEST_PERFIL=skin_url,capa_url: a entrada do próprio jogador no tab com essas texturas (como o
+        // `SkinManager` faria com o perfil da sessão), para os prints da capa no mundo offline.
+        if let Some((skin, cape)) = env("PERFIL").as_deref().and_then(|v| v.split_once(',')) {
+            let skin = Some(crate::skins::SkinRef { url: skin.to_string(), slim: false, cape: Some(cape.to_string()) });
+            let info = crate::entities::PlayerInfo { name: self.name.clone(), display_name: None, ping: 0, gamemode: 1, skin, properties: Vec::new() };
+            self.entities.players.insert(crate::entity_net::Uuid(1), info);
+        }
+        // MINE_RS_TEST_PERSPECTIVA=yaw,pitch: a câmera do F5 solta nesses ângulos (a capa vista de lado).
+        if let Some(l) = env("PERSPECTIVA").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+            self.lz.perspective = Some(l);
+        }
         let keys = env("KEYS").unwrap_or_default();
-        let has = |k: &str| keys.split(',').any(|x| x == k);
-        let k = Keys { forward: has("w"), back: has("s"), left: has("a"), right: has("d"), jump: has("space"), sneak: has("shift"), sprint: has("ctrl") };
-        self.test = Some(TestOpts { keys: k, swing: env("SWING").is_some(), use_item: env("USE").is_some() });
+        let (mut fixas, mut janelas) = (Vec::new(), Vec::new());
+        for item in keys.split(',').filter(|x| !x.is_empty()) {
+            match item.split_once('@') {
+                None => fixas.push(item),
+                Some((nome, faixa)) => match faixa.split_once('-').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))) {
+                    Some((a, b)) => janelas.push((teclas_de(&[nome]), a, b)),
+                    None => eprintln!("MINE_RS_TEST_KEYS: janela inválida em {item:?} (use tecla@inicio-fim)"),
+                },
+            }
+        }
+        let mut fotos: Vec<(u64, String)> = env("FOTOS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|f| f.split_once(':').and_then(|(t, n)| Some((t.trim().parse().ok()?, n.trim().to_string()))))
+            .filter(|(_, n): &(u64, String)| !n.is_empty() && !n.contains(['/', '\\']))
+            .collect();
+        fotos.sort_by_key(|f| f.0);
+        let explosoes = env("EXPLOSAO")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|x| {
+                let (tipo, t) = x.trim().split_once('@')?;
+                let forca = match tipo {
+                    "tnt" => 4.0,
+                    "fireball" => 2.0,
+                    _ => tipo.parse().ok()?,
+                };
+                Some((t.trim().parse().ok()?, forca))
+            })
+            .collect();
+        let explosao_pos = env("EXPLOSAO_POS").and_then(|v| {
+            let c: Vec<f64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            (c.len() == 3).then(|| DVec3::new(c[0], c[1], c[2]))
+        });
+        let explosao_cada = env("EXPLOSAO_CADA").and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 0);
+        let buraco_pos = env("BURACO_POS").and_then(|v| {
+            let c: Vec<f64> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            (c.len() == 3 && c.iter().all(|x| x.is_finite())).then(|| DVec3::new(c[0], c[1], c[2]))
+        });
+        self.test = Some(TestOpts {
+            keys: teclas_de(&fixas),
+            janelas,
+            swing: env("SWING").is_some(),
+            use_item: env("USE").is_some(),
+            fotos: fotos.into(),
+            parado_ha: 0,
+            morte_em: env("MORTE_EM").and_then(|t| t.trim().parse().ok()),
+            explosoes,
+            explosao_pos,
+            explosao_cada,
+            buraco: env("BURACO").and_then(|t| t.trim().parse().ok()),
+            buraco_pos,
+            buraco_cada: env("BURACO_CADA").and_then(|v| v.trim().parse().ok()).filter(|&n: &u64| n > 0),
+            anzol: env("ANZOL").and_then(|v| crate::naovivas::TestHook::parse(&v)),
+        });
+        self.rota = crate::rota::Rota::from_env();
+        // MINE_RS_TEST_MOUSE=x,y: o mouse parado nesse ponto da GUI (hover nos prints).
+        self.test_mouse = env("MOUSE").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))));
+        // MINE_RS_TEST_LZMENU=pose: o menu do RSHIFT aberto numa pose fixa (prints do tema; ver `LzMenu::test_pose`).
+        // Abre no primeiro quadro com o renderer pronto, como o RSHIFT no jogo (os ícones sobem para a GPU).
+        self.test_lzmenu = env("LZMENU");
+        // MINE_RS_TEST_MUSH_BUSCA=pose;pose: a busca de jogador aberta numa pose fixa (ver `Busca::test_pose`).
+        self.test_mush_busca = env("MUSH_BUSCA");
     }
 
     fn send(&self, p: Vec<u8>) {
+        self.caixa.enviado(&p);
+        self.diag_cliques.enviado(&p);
+        if crate::diag_cliques::c08_de_fogo(&p) {
+            self.diag_fogo_c08(&p);
+        }
         if let Some(n) = &self.net {
             let _ = n.out.send(p);
-        }
-    }
-
-    /// Um botão do mouse sem tela aberta. `lw` é o código do LWJGL (-100 esquerdo, -99 direito, -98 meio, -97 e -96
-    /// os laterais).
-    fn botao_do_jogo(&mut self, lw: i32, pressed: bool) {
-        use crate::captura::MOUSE_ESQUERDO;
-        // Minecraft.runTick: sem tela, qualquer botão apertado chama o setIngameFocus, e o KeyBinding.onTick
-        // do mesmo clique já foi contado. O esquerdo não ataca (setIngameFocus põe o leftClickCounter em
-        // 10000); o direito coloca o bloco na hora. Antes só o esquerdo capturava e o direito se perdia
-        // (depois de fechar a loja, um baú ou o inventário).
-        if !self.grabbed {
-            if pressed && !self.hud.chat_open {
-                self.set_grab(true);
-                if self.grabbed {
-                    self.captura.capturou_com(lw);
-                }
-            }
-            if !self.grabbed || lw == MOUSE_ESQUERDO {
-                return;
-            }
-        }
-        // KeyBinding.setKeyBindState + onTick: o clique entra na fila (pressTime) e o runTick o processa.
-        if lw == MOUSE_ESQUERDO {
-            self.left_down = pressed;
-            if pressed && self.spawned && !self.hud.chat_open {
-                self.attack_presses += 1;
-            }
-        } else if lw == MOUSE_ESQUERDO + 1 {
-            self.right_down = pressed;
-            if pressed && self.spawned && !self.hud.chat_open {
-                self.use_presses += 1;
-            }
-        } else {
-            // KeyBinding.onTick(botão - 100): os outros botões valem para as teclas ligadas a eles (hotbar).
-            if pressed && self.spawned && !self.hud.chat_open && self.menu.settings.key("key.pickItem") == lw {
-                self.pick_presses += 1;
-            }
-            if pressed && self.spawned {
-                if let Some(n) = (1..=9).position(|i| self.menu.settings.key(&format!("key.hotbar.{i}")) == lw) {
-                    if self.hud.gamemode != 3 {
-                        self.select_slot(n as u8);
-                    }
-                }
-            }
         }
     }
 
@@ -699,16 +1067,21 @@ impl Game {
         let size = w.inner_size();
         let center = winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0);
         if on {
-            // Mouse.setGrabbed do LWJGL: o cursor preso fica no centro. No Windows o Locked do winit é um
-            // ClipCursor de 1 px onde o cursor estiver; sem centralizar antes, ele fica preso onde a tela fechou.
+            // MouseHelper.grabMouseCursor: o cursor escondido começa no centro (e volta para lá no CursorMoved). Antes
+            // de prender: com a trava de 1 px de algumas plataformas ele ficaria preso onde estava.
             if !self.grabbed {
-                let _ = w.set_cursor_position(center);
+                let size = w.inner_size();
+                let _ = w.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width as f64 / 2.0, size.height as f64 / 2.0));
             }
             self.captura.travado = w.set_cursor_grab(CursorGrabMode::Locked).is_ok();
             if !self.captura.travado {
                 let _ = w.set_cursor_grab(CursorGrabMode::Confined);
             }
             w.set_cursor_visible(false);
+            if !self.grabbed {
+                // setIngameFocus: o clique que captura o mouse (ou fechar a tela) não bate (leftClickCounter 10000).
+                self.controle.focou();
+            }
         } else {
             // Solta antes de mover: com o Locked ainda valendo (Windows), o SetCursorPos fica dentro do
             // retângulo de 1 px e o cursor reaparece onde estava, não no centro.
@@ -723,11 +1096,10 @@ impl Game {
             w.set_cursor_visible(true);
             // setIngameNotInFocus -> KeyBinding.unPressAllKeys: nada fica apertado com a tela aberta.
             self.keys.clear();
-            self.left_down = false;
-            self.right_down = false;
-            self.attack_presses = 0;
-            self.use_presses = 0;
-            self.pick_presses = 0;
+            self.controle.teclas.soltar_tudo();
+        }
+        if self.grabbed != on {
+            self.captura.soltar_botoes();
         }
         if self.grabbed != on {
             self.captura.soltar_botoes();
@@ -741,6 +1113,7 @@ impl Game {
         self.view_entity = None;
         self.atmos.reset(dimension);
         self.versions.clear();
+        self.edited_sections.clear();
         self.vis.clear();
         self.lod_levels.clear();
         self.lod_seen = None;
@@ -749,6 +1122,12 @@ impl Game {
         self.entities.clear();
         self.tiles.clear();
         self.particles.clear();
+        self.explosao_fx.limpar();
+        self.buraco_fx.limpar();
+        self.entities.sumidos = Default::default();
+        self.entities.engolindo = Default::default();
+        self.abate_fx.limpar(&mut self.entities.abate_palco);
+        self.entities.abate_soltar();
         self.spawned = false;
         if let Some(r) = &mut self.renderer {
             r.clear();
@@ -770,11 +1149,15 @@ impl Game {
             match ev {
                 NetEvent::Status(s) => println!("{s}"),
                 NetEvent::Encrypted(on) => self.hud.tab.heads = on,
+                NetEvent::Profile { uuid } => self.entities.login = Some(uuid),
                 NetEvent::Map(p) => self.entities.apply_map(p),
                 NetEvent::Difficulty(d) => self.difficulty = d,
                 NetEvent::ReducedDebug(on) => self.player.reduced_debug = on,
                 // handleJoinGame: mundo novo sempre, jogador novo, C15 e o MC|Brand.
                 NetEvent::Joined { dimension } => {
+                    // handleJoinGame: um PlayerControllerMP novo.
+                    self.controle.novo_controlador();
+                    self.caixa.limpar();
                     self.dimension = dimension;
                     self.reset_world(dimension);
                     // WorldClient novo, Scoreboard novo (o S07 de outra dimensão passa o antigo adiante).
@@ -789,6 +1172,7 @@ impl Game {
                 // handleRespawn: só troca o mundo se a dimensão mudou (o S07 na mesma dimensão dos plugins de skin/nick
                 // mantém chunks e entidades); o jogador é sempre novo, com o modo de jogo do pacote.
                 NetEvent::Respawn { dimension, gamemode } => {
+                    self.caixa.limpar();
                     let other = dimension != self.dimension;
                     if other {
                         self.dimension = dimension;
@@ -804,8 +1188,12 @@ impl Game {
                 // handleEntityProperties no próprio jogador: base e modificadores do servidor (removeAllModifiers).
                 NetEvent::SpeedAttribute { entity, base, modifiers } => {
                     if Some(entity) == self.entities.own_id {
+                        let corrida = modifiers.iter().any(|m| m.0 == crate::physics::SPRINT_UUID);
+                        let n = modifiers.len().min(255) as u8;
                         self.player.speed.base = base;
                         self.player.speed.modifiers = modifiers;
+                        let valor = self.player.speed.value();
+                        self.caixa.registrar(crate::caixa_preta::Registro::Atributo { tick: self.caixa.tick(), base, n, corrida, valor });
                     }
                 }
                 // handleEntityProperties no próprio jogador: o `generic.attackDamage` que o servidor mandar vale no
@@ -813,16 +1201,19 @@ impl Game {
                 NetEvent::AttackDamage { entity, value } => {
                     if Some(entity) == self.entities.own_id {
                         self.player.attack_damage = value as f32;
+                        self.diag_cliques.log(format!("{} {} atributo-dano | generic.attackDamage {value}", self.caixa.tick(), self.caixa.ms()));
                     }
                 }
                 NetEvent::Hardcore(h) => self.hud.hardcore = h,
                 NetEvent::PotionEffect { entity, effect } => {
                     if Some(entity) == self.entities.own_id {
+                        self.caixa.registrar(crate::caixa_preta::Registro::Efeito { tick: self.caixa.tick(), id: effect.id, amp: effect.amplifier, tirou: false });
                         self.hud.effects.add(effect);
                     }
                 }
                 NetEvent::RemoveEffect { entity, id } => {
                     if Some(entity) == self.entities.own_id {
+                        self.caixa.registrar(crate::caixa_preta::Registro::Efeito { tick: self.caixa.tick(), id, amp: 0, tirou: true });
                         self.hud.effects.remove(id);
                     }
                 }
@@ -856,15 +1247,13 @@ impl Game {
                     }
                 }
                 NetEvent::BlockChange { x, y, z, state } => {
-                    self.world.set_block(x, y, z, state);
-                    self.tiles.block_changed(x, y, z, state);
-                    self.far.column_changed(x >> 4, z >> 4);
+                    self.bloco_perto((x, y, z), state, false);
+                    self.set_client_block(x, y, z, state);
                 }
                 NetEvent::MultiBlockChange(v) => {
                     for (x, y, z, s) in v {
-                        self.world.set_block(x, y, z, s);
-                        self.tiles.block_changed(x, y, z, s);
-                        self.far.column_changed(x >> 4, z >> 4);
+                        self.bloco_perto((x, y, z), s, false);
+                        self.set_client_block(x, y, z, s);
                     }
                 }
                 // `handleUpdateSign`: a placa em edição (`setEditable(false)`) ignora o servidor.
@@ -878,6 +1267,7 @@ impl Game {
                 }
                 NetEvent::PosLook { x, y, z, yaw, pitch, flags } => {
                     // NetHandlerPlayClient.handlePlayerPosLook: eixo absoluto zera a velocidade.
+                    let antes = self.player.pos;
                     let p = &mut self.player;
                     let mut d = p.pos;
                     if flags & 1 != 0 { d.x += x } else { d.x = x; p.vel.x = 0.0 }
@@ -891,6 +1281,17 @@ impl Game {
                     p.pitch = pitch % 360.0;
                     let (pos, rot, feet) = (p.pos, (p.yaw, p.pitch), p.bb.min.y);
                     self.send(serverbound::player_pos_look(pos.x, feet, pos.z, rot.0, rot.1, false));
+                    self.diag_cliques.correcao(self.caixa.tick());
+                    // Puxões do servidor já dentro do mundo (anticheat): a caixa-preta grava ao terceiro em 2 s, com
+                    // os blocos em volta de onde o cliente estava (parede, bloco que só um dos lados tem).
+                    if self.spawned {
+                        self.caixa.registrar(self.blocos_em_volta(antes));
+                        if let Some(arquivo) = self.caixa.correcao(antes, pos, flags) {
+                            println!("caixa-preta: o servidor puxou o jogador de volta; gravado em {}", arquivo.display());
+                            let aviso = crate::chat::Component::from_json(r#"{"text":"[caixa-preta] puxão do servidor gravado para análise","color":"gray"}"#);
+                            self.receive_chat(aviso, 0);
+                        }
+                    }
                     // !doneLoadingTerrain: displayGuiScreen(null), feche o que estiver aberto.
                     if !self.spawned {
                         println!("no mundo em {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z);
@@ -898,27 +1299,26 @@ impl Game {
                             self.menu.screen = crate::menu::Screen::None;
                         }
                         self.inv.close_silently();
-                        self.hud.close_chat();
-                        if self.menu.screen == crate::menu::Screen::None {
+                        // Chat persistente: o chat aberto continua, com o cursor solto.
+                        let chat = self.chat_swap(crate::chat_persist::Swap::TerrainReady);
+                        if self.menu.screen == crate::menu::Screen::None && !chat {
                             self.set_grab(true);
                         }
                     }
                     self.spawned = true;
                 }
                 NetEvent::Chat { text, comp, position } => {
-                    if position == 2 {
-                        // setRecordPlaying(getUnformattedText()): a cor só vem dos códigos § dentro do texto.
-                        let _ = text;
-                        self.hud.action_bar = Some((comp.unformatted_text(), self.hud.ticks));
-                    } else {
-                        if !text.trim().is_empty() {
-                            println!("[chat] {}", crate::hud::plain(&text));
-                        }
-                        self.hud.add_chat(&mut self.ui, &comp);
+                    if position != 2 && !text.trim().is_empty() {
+                        println!("[chat] {}", crate::hud::plain(&text));
                     }
+                    if self.diag_cliques.vigiando() {
+                        self.diag_cliques.chat(self.caixa.tick(), &crate::hud::plain(&text));
+                    }
+                    self.receive_chat(comp, position);
                 }
                 NetEvent::TabComplete(names) => self.hud.chat_tab_response(&mut self.ui, &names),
                 NetEvent::Health { health, food, saturation } => {
+                    self.caixa.registrar(crate::caixa_preta::Registro::Vida { tick: self.caixa.tick(), vida: health });
                     self.hud.set_health(health, food, saturation, self.player.has_valid_health());
                     self.player.set_health(health);
                     self.player.food_level = food as i32;
@@ -928,6 +1328,7 @@ impl Game {
                     self.player.spectator = m == 3;
                 }
                 NetEvent::OpenWindow { id, kind, title, size, entity } => {
+                    self.server_screen_replaces_chat();
                     self.inv.open_window(id, &kind, title, size as usize, entity);
                     self.set_grab(false);
                 }
@@ -938,21 +1339,22 @@ impl Game {
                     if self.inv.is_open() {
                         self.inv.close_silently();
                     }
-                    if self.hud.chat_open {
-                        self.hud.close_chat();
-                    }
-                    if had_screen && self.menu.screen == crate::menu::Screen::None {
+                    let chat = self.chat_swap(crate::chat_persist::Swap::ServerClose);
+                    if had_screen && self.menu.screen == crate::menu::Screen::None && !chat {
                         self.set_grab(true);
                     }
                 }
                 NetEvent::SetSlot { window, slot, item } => {
                     if window == 0 && slot == 36 + self.hud.selected as i16 {
+                        self.diag_cliques.mao(self.caixa.tick(), item.as_ref().map(|i| (i.id, i.count)));
                         self.mao_reescrita_pelo_servidor();
                     }
                     self.inv.set_slot(window, slot, item)
                 }
                 NetEvent::WindowItems { window, items } => {
                     if window == 0 {
+                        let mao = items.get(36 + self.hud.selected as usize).and_then(Option::as_ref);
+                        self.diag_cliques.mao(self.caixa.tick(), mao.map(|i| (i.id, i.count)));
                         self.mao_reescrita_pelo_servidor();
                     }
                     self.inv.set_items(window, items)
@@ -960,6 +1362,7 @@ impl Game {
                 // handleConfirmTransaction: janela 0 (inventário) ou a aberta, recusada -> C0F aceito.
                 NetEvent::Transaction { window, action } => {
                     if window == 0 || window == self.inv.window_id() {
+                        self.caixa.registrar(crate::caixa_preta::Registro::Transacao { tick: self.caixa.tick(), acao: action });
                         self.send(serverbound::confirm_transaction(window, action));
                     }
                 }
@@ -1056,11 +1459,12 @@ impl Game {
                     match mode {
                         0 | 2 if exists == (mode == 2) => {
                             let team = sb.teams.entry(name.clone()).or_default();
-                            if let Some((p, s, vis, color)) = prefix {
+                            if let Some((p, s, vis, color, friendly)) = prefix {
                                 team.prefix = p;
                                 team.suffix = s;
                                 team.visibility = vis;
                                 team.color = color;
+                                team.see_friendly_invisibles = friendly & 2 != 0;
                             }
                             if mode == 0 {
                                 for pl in players {
@@ -1134,7 +1538,9 @@ impl Game {
                 }
                 NetEvent::Weather { reason, value } => self.atmos.game_state(reason, value),
                 // `handleAnimation` tipo 2: `wakeUpPlayer` (o `GuiSleepMP` fecha no próximo tick).
-                NetEvent::Entity(crate::entity_net::EntityPacket::Animation { id, kind: 2 }) if Some(id) == self.entities.own_id => self.sleeping = false,
+                NetEvent::Entity(crate::entity_net::EntityPacket::Animation { id, kind: 2 }) if Some(id) == self.entities.own_id => {
+                    self.player.wake_up(&self.world, &self.table)
+                }
                 NetEvent::Entity(crate::entity_net::EntityPacket::Animation { id, kind }) if kind == 4 || kind == 5 => {
                     self.particles.setting = self.menu.settings.particles;
                     penv!(self, env, { self.particles.emit_at_entity(&env, id, if kind == 4 { 9 } else { 10 }) });
@@ -1149,14 +1555,11 @@ impl Game {
                     penv!(self, env, { self.particles.effect(&env, kind, pos, data) });
                 }
                 NetEvent::Explosion(e) => {
-                    self.particles.setting = self.menu.settings.particles;
-                    penv!(self, env, { self.particles.explosion(&env, &e) });
-                    // `Explosion.doExplosionB`: os blocos afetados somem no cliente; depois o empurrão.
-                    for &(x, y, z) in &e.blocks {
-                        self.world.set_block(x, y, z, 0);
-                        self.tiles.block_changed(x, y, z, 0);
-                    }
+                    let parcial = (self.tick_acc / TICK).min(1.0);
+                    self.explosao_recebida(&e, parcial);
+                    self.diag_cliques.explosao(self.caixa.tick(), e.pos);
                     self.player.vel += DVec3::new(e.push[0] as f64, e.push[1] as f64, e.push[2] as f64);
+                    self.caixa.registrar(crate::caixa_preta::Registro::Explosao { tick: self.caixa.tick(), empurra: e.push });
                 }
                 NetEvent::SpawnPos { x, z } => {
                     self.spawn_pos = (x, z);
@@ -1189,11 +1592,27 @@ impl Game {
                     }
                 }
                 NetEvent::Entity(e) => {
+                    // Vigia da fireball: a entidade que o servidor criou (ou tirou) depois do clique.
+                    match &e {
+                        crate::entity_net::EntityPacket::SpawnObject { id, kind, x, y, z, data, .. } => {
+                            let pos = DVec3::new(*x as f64, *y as f64, *z as f64) / 32.0;
+                            self.diag_cliques.entidade_nova(self.caixa.tick(), *id, *kind, *data, pos, self.entities.own_id, self.player.pos);
+                        }
+                        crate::entity_net::EntityPacket::Destroy(ids) => self.diag_cliques.removidas(self.caixa.tick(), ids),
+                        _ => {}
+                    }
+                    if let crate::entity_net::EntityPacket::Velocity { id, vx, vy, vz } = e {
+                        if Some(id) == self.entities.own_id {
+                            let vel = DVec3::new(vx as f64, vy as f64, vz as f64) / 8000.0;
+                            self.caixa.registrar(crate::caixa_preta::Registro::Knockback { tick: self.caixa.tick(), ms: self.caixa.ms(), vel });
+                        }
+                    }
                     // handleEntityMetadata no próprio jogador: o DataWatcher troca a flag de corrida (bit 3) sem
                     // mexer no modificador de velocidade (que vem pelo S20); o eco do servidor pode religar a corrida.
                     if let crate::entity_net::EntityPacket::Metadata { id, meta } = &e {
                         if Some(*id) == self.entities.own_id {
                             if let Some((_, crate::entity_net::MetaValue::Byte(b))) = meta.iter().find(|(k, _)| *k == 0) {
+                                self.caixa.registrar(crate::caixa_preta::Registro::Flags { tick: self.caixa.tick(), flags: *b as u8 });
                                 self.player.sprinting = b & 8 != 0;
                             }
                         }
@@ -1209,15 +1628,37 @@ impl Game {
                             self.sound.play(&name, vol, pitch, at);
                         }
                     }
+                    // handleAnimation 2 em outro jogador: wakeUpPlayer (levanta da cama).
+                    if let crate::entity_net::EntityPacket::Animation { id, kind: 2 } = e {
+                        self.entities.wake(id, &self.world, &self.table);
+                    }
+                    let mut candidatos = self.buraco_candidatos(&e);
+                    // Abate seu (morte ou sumiço de quem você acertou): antes do handle, que tira quem sumiu da lista.
+                    let olho = self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0);
+                    self.abate_fx.pacote(&self.abate, &mut self.entities, &e, self.hud.ticks, olho);
+                    // Uma morte, um efeito: quem a animação de abate pegou não vira buraco negro também.
+                    for c in &mut candidatos {
+                        if c.is_some_and(|(id, ..)| self.entities.abate_palco.envolve(id)) {
+                            *c = None;
+                        }
+                    }
                     self.entities.handle(e, &mut self.player);
+                    self.buraco_abates(candidatos, (self.tick_acc / TICK).min(1.0));
                     // handleStatusUpdate(9) -> onItemUseFinish: a comida/poção some da mão na hora, antes do S2F.
                     if std::mem::take(&mut self.player.item_finished) {
                         self.finish_item_use();
                     }
                 }
-                NetEvent::Sound(s) => self.sound.play(&s.name, s.volume, s.pitch, s.pos),
+                NetEvent::Sound(s) => {
+                    self.diag_cliques.som(self.caixa.tick(), &s.name);
+                    self.sound.play(&s.name, s.volume, s.pitch, s.pos)
+                }
                 NetEvent::ResourcePack { url, hash } => self.on_resource_pack(url, hash),
                 NetEvent::Disconnected(r) => return Some(r),
+                NetEvent::Bruto { id, chegou, corpo, tam } => {
+                    let ms = self.caixa.ms_de(chegou);
+                    self.caixa.recebido(id, ms, corpo, tam);
+                }
             }
         }
         for (cx, cz) in self.world.removed.drain(..) {
@@ -1232,21 +1673,28 @@ impl Game {
 
     /// `TextureMap.updateAnimations`: um passo das texturas animadas, no ritmo dos ticks do jogo.
     fn tick_animations(&mut self) {
-        // OptiFine ofAnimatedWater/Lava/Fire desligados: a textura fica no primeiro quadro.
+        // OptiFine `TextureMap.isTerrainAnimationActive`: água, lava, fogo e portal pela própria opção, o relógio e a
+        // bússola sempre, o resto pelo Terreno animado. Desligada, a textura para no quadro atual.
+        let v = &self.visuals;
         let tile = |n: &str| self.table.textures.iter().position(|t| t == n).map(|i| i as u16);
-        let mut parados = Vec::new();
-        for (on, names) in [(self.visuals.anim_water, ["water_still", "water_flow"]), (self.visuals.anim_lava, ["lava_still", "lava_flow"]), (self.visuals.anim_fire, ["fire_layer_0", "fire_layer_1"])] {
-            if !on {
-                parados.extend(names.iter().filter_map(|n| tile(n)));
-            }
-        }
+        let named = [
+            (tile("water_still"), v.anim_water),
+            (tile("water_flow"), v.anim_water),
+            (tile("lava_still"), v.anim_lava),
+            (tile("lava_flow"), v.anim_lava),
+            (tile("fire_layer_0"), v.anim_fire),
+            (tile("fire_layer_1"), v.anim_fire),
+            (tile("portal"), v.anim_portal),
+            (tile("clock"), true),
+            (tile("compass"), true),
+        ];
+        let terrain = v.anim_terrain;
         if let Some(r) = &mut self.renderer {
-            for (tile, levels) in self.anim.tick_blocks() {
-                if parados.contains(&tile) {
-                    continue;
+            self.anim.tick_blocks(|tile, levels| {
+                if named.iter().find(|(t, _)| *t == Some(tile)).map_or(terrain, |(_, on)| *on) {
+                    r.write_atlas_tile(tile, levels);
                 }
-                r.write_atlas_tile(tile, levels);
-            }
+            });
         }
         // Math.random() só é usado fora da superfície (nether e end).
         let random = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.5, |d| (d.subsec_nanos() % 1_000_000) as f64 / 1_000_000.0);
@@ -1308,6 +1756,8 @@ impl Game {
     fn new_player(&mut self) {
         let reduced = self.player.reduced_debug;
         self.player = Player::default();
+        self.entities.forget_own_rider();
+        self.camera.reset_eye();
         self.player.reduced_debug = reduced;
         let gm = self.hud.gamemode;
         self.player.spectator = gm == 3;
@@ -1316,11 +1766,11 @@ impl Game {
         self.player.invulnerable = gm == 1 || gm == 3;
         self.player.flying = gm == 3;
         self.use_slot = None;
-        self.digging = None;
+        // InventoryPlayer novo: currentItem 0 até o S09 do servidor.
+        self.hud.selected = 0;
         // O EntityPlayerSP novo traz um inventoryContainer novo: o transactionID da janela 0 volta a 0.
         self.inv.pc.tx = 0;
         self.player.reset_health();
-        self.sleeping = false;
         self.menu.dead = false;
         if matches!(self.menu.screen, crate::menu::Screen::GameOver | crate::menu::Screen::GameOverConfirm) {
             self.menu.screen = crate::menu::Screen::None;
@@ -1347,12 +1797,161 @@ impl Game {
                 self.send(p);
             }
         }
-        let no_screen = self.menu.screen == crate::menu::Screen::None && !self.inv.is_open() && !self.hud.chat_open;
-        if no_screen && self.menu.dead {
+        if crate::chat_persist::game_over_due(self.menu.screen == crate::menu::Screen::None, self.inv.is_open(), self.hud.chat_open, self.menu.dead) {
             self.menu.in_game = true;
             self.menu.show(crate::menu::Screen::GameOver);
             self.set_grab(false);
         }
+    }
+
+    /// S27, a parte do mundo: as partículas (as vanilla e/ou o mod Explosões, só visuais) e os blocos atingidos, que
+    /// somem no cliente como no `Explosion.doExplosionB`. O efeito lê os blocos antes de eles sumirem (detritos).
+    /// `parcial`: a fração do tick em que o pacote chegou.
+    fn explosao_recebida(&mut self, e: &crate::particles::ExplosionPacket, parcial: f64) {
+        self.particles.setting = self.menu.settings.particles;
+        if self.explosao.vanilla(e.strength) {
+            penv!(self, env, { self.particles.explosion(&env, e) });
+        }
+        if self.explosao.aplica(e.strength) {
+            let (tick, fps) = (self.hud.ticks, self.fps);
+            penv!(self, env, { self.explosao_fx.disparar(&env, &self.explosao, e, tick, parcial, fps) });
+        }
+        for &(x, y, z) in &e.blocks {
+            self.bloco_perto((x, y, z), 0, false);
+            self.set_client_block(x, y, z, 0);
+        }
+    }
+
+    /// Mod Buraco negro, antes de um pacote de entidade: quem nele pode morrer pelas suas mãos (vivo, com um golpe
+    /// seu recente), com os pés e o tamanho de agora (o S13 tira a entidade da lista). Até 4 por pacote.
+    fn buraco_candidatos(&self, e: &crate::entity_net::EntityPacket) -> [Option<(i32, DVec3, f64, f64)>; 4] {
+        use crate::entities::Kind;
+        use crate::entity_net::EntityPacket as P;
+        let mut out = [None; 4];
+        if !self.buraco.ligado {
+            return out;
+        }
+        let tick = self.hud.ticks;
+        let ids: &[i32] = match e {
+            P::Status { id, status: 3 } | P::Metadata { id, .. } => std::slice::from_ref(id),
+            P::Destroy(ids) => ids,
+            _ => return out,
+        };
+        let mut n = 0;
+        for &id in ids {
+            if n == out.len() {
+                break;
+            }
+            if Some(id) == self.entities.own_id || self.buraco_fx.golpes.ha(id, tick).is_none() {
+                continue;
+            }
+            let Some(en) = self.entities.list.get(&id) else { continue };
+            let tipo = matches!(en.kind, Kind::Player { .. }) || (self.buraco.mobs && matches!(en.kind, Kind::Mob(_)));
+            if tipo && en.alive() {
+                let (w, h) = en.size();
+                out[n] = Some((id, en.pos, w as f64, h as f64));
+                n += 1;
+            }
+        }
+        out
+    }
+
+    /// Depois do pacote: quem morreu (vida zerada, status 3) ou saiu do mundo logo depois do seu golpe vira buraco.
+    fn buraco_abates(&mut self, candidatos: [Option<(i32, DVec3, f64, f64)>; 4], parcial: f64) {
+        let tick = self.hud.ticks;
+        for (id, pes, w, h) in candidatos.into_iter().flatten() {
+            let sumiu = match self.entities.list.get(&id) {
+                None => true,
+                Some(e) if !e.alive() => false,
+                Some(_) => continue,
+            };
+            if self.buraco_fx.golpes.abate(id, tick, sumiu) {
+                self.buraco_fx.disparar(&self.buraco, id, pes, w, h, tick, parcial);
+            }
+        }
+        self.entities.sumidos = self.buraco_fx.sumidos();
+        self.entities.engolindo = self.buraco_fx.engolindo();
+    }
+
+    /// Por tick: o buraco atrás de blocos apaga a distorção (um raio do olho ao centro) e o corpo de quem renasceu
+    /// ou saiu do mundo volta a ser desenhado.
+    fn buraco_tick(&mut self) {
+        let list = &self.entities.list;
+        self.buraco_fx.esquecer(|id| list.get(&id).is_none_or(|e| e.alive()));
+        self.entities.sumidos = self.buraco_fx.sumidos();
+        self.entities.engolindo = self.buraco_fx.engolindo();
+        if !self.buraco_fx.ativo() {
+            return;
+        }
+        let olho = self.buraco_olho;
+        let (w, t) = (&self.world, &self.table);
+        self.buraco_fx.tick(self.hud.ticks, olho, |a, b| crate::interact::tracar(w, t, a, b).acerto.is_none());
+    }
+
+    /// `MINE_RS_TEST_BURACO`: o abate de teste deste tick (ver `TestOpts::buraco`).
+    fn buraco_de_teste(&mut self) {
+        let Some(t) = &self.test else { return };
+        let tick = self.hud.ticks;
+        let Some(at) = t.buraco else { return };
+        let repete = t.buraco_cada.is_some_and(|n| tick > at && (tick - at) % n == 0);
+        if tick != at && !repete {
+            return;
+        }
+        let pos_teste = t.buraco_pos;
+        // O jogador do mundo de teste mais perto, vivo: o golpe e a morte pelo caminho da rede.
+        let alvo = (!repete)
+            .then(|| {
+                self.entities
+                    .list
+                    .values()
+                    .filter(|e| matches!(e.kind, crate::entities::Kind::Player { .. }) && e.alive() && Some(e.id) != self.entities.own_id)
+                    .min_by(|a, b| (a.pos - self.player.pos).length_squared().total_cmp(&(b.pos - self.player.pos).length_squared()))
+                    .map(|e| e.id)
+            })
+            .flatten();
+        if let Some(id) = alvo {
+            self.buraco_fx.golpes.golpe(id, tick);
+            let e = crate::entity_net::EntityPacket::Status { id, status: 3 };
+            let candidatos = self.buraco_candidatos(&e);
+            self.entities.handle(e, &mut self.player);
+            self.buraco_abates(candidatos, 0.0);
+            return;
+        }
+        let pes = pos_teste.unwrap_or_else(|| {
+            let f = crate::aura::frente_do_yaw(self.player.yaw);
+            self.player.pos + DVec3::new(f[0], 0.0, f[1]) * 6.0
+        });
+        self.buraco_fx.disparar(&self.buraco, crate::buraco_negro::NINGUEM, pes, 0.6, 1.8, tick, 0.0);
+    }
+
+    /// `MINE_RS_TEST_EXPLOSAO`: o S27 de teste deste tick, como se viesse do servidor (com os blocos sólidos em volta
+    /// do centro, até o raio de uma explosão vanilla pequena, para a cratera e os detritos).
+    fn explosao_de_teste(&mut self) {
+        let Some(t) = &self.test else { return };
+        let tick = self.hud.ticks;
+        let forca = t.explosoes.iter().find(|(at, _)| *at == tick).map(|e| e.1).or_else(|| {
+            let (at, f) = *t.explosoes.first()?;
+            t.explosao_cada.filter(|&n| tick > at && (tick - at) % n == 0).map(|_| f)
+        });
+        let Some(forca) = forca else { return };
+        let pos = t.explosao_pos.unwrap_or_else(|| {
+            let f = crate::aura::frente_do_yaw(self.player.yaw);
+            self.player.pos + DVec3::new(f[0], 0.0, f[1]) * 7.0
+        });
+        let r = if forca >= crate::explosao::FORCA_TNT { 2 } else { 1 };
+        let (cx, cy, cz) = (pos.x.floor() as i32, pos.y.floor() as i32, pos.z.floor() as i32);
+        let mut blocks = Vec::new();
+        for dx in -r..=r {
+            for dy in -r..=r {
+                for dz in -r..=r {
+                    if dx * dx + dy * dy + dz * dz <= r * r && self.world.block(cx + dx, cy + dy, cz + dz) >> 4 != 0 {
+                        blocks.push((cx + dx, cy + dy, cz + dz));
+                    }
+                }
+            }
+        }
+        // O teste dispara dentro do tick: o efeito começa no tick inteiro (a foto congelada nele é o instante 0).
+        self.explosao_recebida(&crate::particles::ExplosionPacket { pos, strength: forca, blocks, push: [0.0; 3] }, 1.0);
     }
 
     fn tick(&mut self) {
@@ -1362,7 +1961,7 @@ impl Game {
         let held = self.held().map(|s| {
             let name = match s.display_name() {
                 Some(n) => format!("§o{n}"),
-                None => self.lang.item_name(s.id, s.damage).unwrap_or_default(),
+                None => self.lang.stack_name(&s).unwrap_or_default(),
             };
             (s, name)
         });
@@ -1400,13 +1999,15 @@ impl Game {
             self.time_of_day += 1;
         }
         self.atmos.set_time(self.time_of_day);
+        self.lz_fixed_time();
         {
             let p = &self.player;
             self.atmos.tick(&self.world, [p.pos.x, p.pos.y, p.pos.z], self.menu.settings.render_distance);
         }
         // EntityRenderer.updateRenderer -> addRainParticles: gotas, fumaça e som da chuva.
         let feet = [self.player.pos.x, self.player.pos.y, self.player.pos.z];
-        let rain = self.atmos.rain_fx(&self.world, &self.table, feet, self.menu.settings.fancy_graphics, self.menu.settings.particles);
+        // OptiFine `ofRainSplash:false`: o `addRainParticles` inteiro fica de fora (gotas, fumaça e som).
+        let rain = if self.visuals.rain_splash { self.atmos.rain_fx(&self.world, &self.table, feet, self.menu.settings.fancy_graphics, self.menu.settings.particles) } else { Vec::new() };
         if !rain.is_empty() {
             self.particles.setting = self.menu.settings.particles;
             penv!(self, env, {
@@ -1425,9 +2026,15 @@ impl Game {
         if !self.spawned {
             return;
         }
+        if self.test.as_ref().is_some_and(|t| t.morte_em == Some(self.hud.ticks)) {
+            // Como um S06 com vida 0: a HUD (corações vazios) e o jogador.
+            let (food, valid) = (self.player.food_level, self.player.has_valid_health());
+            self.hud.set_health(0.0, food, 0.0, valid);
+            self.player.set_health(0.0);
+        }
         // KeyBinding.isKeyDown: com chat/inventário aberto as teclas ficam soltas.
         let keys = if let Some(t) = &self.test {
-            t.keys
+            t.keys_em(self.hud.ticks)
         } else if self.grabbed && !self.hud.chat_open {
             // Teclas das keybinds do options.txt (GameSettings.isKeyDown).
             let k = |desc: &str| self.bind_down(desc);
@@ -1437,8 +2044,13 @@ impl Game {
                 left: k("key.left"),
                 right: k("key.right"),
                 jump: k("key.jump"),
-                sneak: k("key.sneak"),
-                sprint: k("key.sprint"),
+                // Toggle Sneak do LzTweaks segura a tecla de agachar enquanto não há tela aberta.
+                sneak: k("key.sneak") || self.lz.sneak,
+                // O Toggle Sprint vale como a tecla segurada: depois de um golpe correndo, o `onLivingUpdate` do mesmo tick
+                // religa a corrida e nenhum C0B sai, igual a segurar a tecla. Religar no fim do tick (como o `ClientHud.tick`
+                // do LzTweaks em Java) mandava um "parar" a cada golpe; o golpe seguinte freava 0,6 com o servidor contando
+                // o jogador parado e, junto de um KB, o Mush puxava (11 puxões em 14 casos na sessão de 07/12 à noite).
+                sprint: k("key.sprint") || self.lz_feat.sprint,
             }
         } else {
             Keys::default()
@@ -1471,22 +2083,25 @@ impl Game {
                     self.start_item_use(&h);
                 }
             }
+            self.tick_test_hook();
         }
-        // Minecraft.runTick: com item em uso na hora das teclas, soltar o direito manda o C07 RELEASE e os cliques
-        // desse tick são descartados (isUsingItem é lido antes do onStoppedUsingItem).
-        let using_at_input = self.player.is_using_item();
-        if self.test.is_none() && using_at_input && !self.right_down {
-            self.player.item_use = None;
-            self.use_slot = None;
-            self.send(serverbound::digging(5, (0, 0, 0), 0));
+        // O mundo de teste que simula o uso do item não tem teclas: o controle soltaria o uso a cada tick.
+        if !self.test.as_ref().is_some_and(|t| t.use_item) {
+            self.tick_cliques();
         }
-        self.tick_interaction(using_at_input);
+        // mod_animacoes, relido a cada tick (o jogador é recriado no respawn): a única fonte é o `self.lz`.
+        let anim = self.lz.anim;
+        self.camera.legacy_sneak = anim.agachar_1_7;
+        self.entities.legacy_sneak = anim.agachar_1_7;
+        self.player.sneak_bobbing = anim.balanco_agachado;
         // EntityRenderer.updateRenderer roda antes do updateEntities.
         self.camera.tick(&self.player);
+        let zoom_down = self.zoom_down();
+        self.lz.zoom_tick(zoom_down);
         self.camera.portal = (self.hud.portal.prev, self.hud.portal.time);
         self.camera.confusion = self.hud.effects.has(crate::potion::CONFUSION);
         let held = self.held();
-        self.first_person.update_equipped(held.as_ref(), self.hud.selected);
+        self.first_person.update_equipped(held.as_ref(), self.hud.selected, self.lz.anim.equip_1_7);
         self.player.mount = self.player.riding.and_then(|id| self.entities.mount_point(id));
         // Os efeitos do próprio jogador (S1D/S1E) valem para a física: pulo, cegueira, braço.
         let amp = |id| self.hud.effects.get(id).map(|e| e.amplifier);
@@ -1500,21 +2115,103 @@ impl Game {
             .unwrap_or(0);
         self.player.mining_fatigue = amp(4);
         self.player.blindness = self.hud.effects.has(crate::potion::BLINDNESS);
-        // EntityPlayer.onUpdate: o item em uso tem que continuar sendo o da mão; senão clearItemInUse (sem pacote).
-        if self.player.is_using_item() {
-            let now = (self.hud.selected, self.held().map(|h| (h.id, h.damage)));
-            if self.use_slot.map(|(s, id, d)| (s, Some((id, d)))) != Some(now) {
-                self.player.item_use = None;
-                self.use_slot = None;
-            }
-        }
+        self.clear_changed_item_use();
         self.player.world_border = Some(self.border.bounds());
+        // MushOverlay.tick e o nick real acima da cabeça (Nametags.realName).
+        if let Some(mut m) = self.mush.take() {
+            let sc = self.mush_scene();
+            m.tick(&sc);
+            let on_mush = sc.on_mush;
+            drop(sc);
+            let mut real = HashMap::new();
+            if m.cfg.real_above && on_mush {
+                for (u, p) in &self.entities.players {
+                    let tex = p.properties.iter().find(|pp| pp.name == "textures").map(|pp| (pp.value.as_str(), pp.signature.as_deref()));
+                    let display = p.display_name.as_deref().map(crate::chat::to_plain);
+                    if let Some(r) = m.real_name(on_mush, &p.name, u.0, display.as_deref(), tex) {
+                        real.insert(p.name.clone(), r);
+                    }
+                }
+            }
+            self.entities.real_names = real;
+            self.mush = Some(m);
+        }
+        self.conferir_busca_mush();
+        // Caixa-preta: o estado logo antes do movimento (depois do kb e dos golpes deste tick).
+        let tick = self.caixa.novo_tick();
+        self.diag_cliques.tick(tick);
+        // Resumo da sessão a cada minuto de jogo: a prova de que houve luta (KB e golpes correndo) mesmo sem puxão.
+        if tick % RESUMO_TICKS == 0 {
+            self.diag_cliques.log(format!("{tick} {} resumo | {} dano-de-ataque {}", self.caixa.ms(), self.caixa.resumo(), self.player.attack_damage));
+        }
+        let (vel_antes, corre_antes) = (self.player.vel, self.player.sprinting);
         let out = self.player.tick(&self.world, &self.table, &keys);
-        let p = &mut self.player;
-        crate::physics::chase(&mut p.prev_chasing, &mut p.chasing, p.pos);
+        {
+            use crate::physics::MovePacket;
+            let p = &self.player;
+            let pacote = match out.movement {
+                Some(MovePacket::Ground) => 3,
+                Some(MovePacket::Pos) => 4,
+                Some(MovePacket::Look) => 5,
+                Some(MovePacket::PosLook) => 6,
+                None => 0,
+            };
+            let t = crate::caixa_preta::TickInfo {
+                vel_antes,
+                corre_antes,
+                tecla_corrida: keys.sprint,
+                pos: p.pos,
+                vel: p.vel,
+                chao: p.on_ground,
+                corre: p.sprinting,
+                agacha: p.is_sneaking(),
+                yaw: p.yaw,
+                pitch: p.pitch,
+                frente: p.input.forward,
+                lado: p.input.strafe,
+                pulo: keys.jump,
+                usando: p.is_using_item(),
+                velocidade: p.speed.value(),
+                parede: p.collided_h,
+                pacote,
+            };
+            self.caixa.registrar(crate::caixa_preta::Registro::Tick { tick, quadro: self.caixa.quadro(), ms: self.caixa.ms(), t });
+        }
+        self.tick_rota();
+        self.lz_tick_features();
+        if let Some(msg) = self.lz.autogg_tick(Instant::now()) {
+            self.send(serverbound::chat(&msg));
+        }
         // World.updateEntities: as outras entidades andam depois do jogador (e depois da mira e dos cliques do
         // runTick, que usam as posições do fim do tick anterior).
         self.entities.tick_in(&self.world);
+        {
+            let (world, table) = (&self.world, &self.table);
+            let solido = |x: i32, y: i32, z: i32| table.material_blocks_movement(world.block(x, y, z));
+            self.abate_fx.tick(&mut self.entities.abate_palco, self.hud.ticks, &solido);
+            self.entities.abate_soltar();
+        }
+        if !self.entities.died.is_empty() {
+            self.particles.setting = self.menu.settings.particles;
+            let died = std::mem::take(&mut self.entities.died);
+            penv!(self, env, {
+                for &(id, pos, w, h) in &died {
+                    // Quem virou buraco negro ou animação de abate não solta o "puf": o corpo agora é o efeito.
+                    if !self.entities.sumidos.contains(&Some(id)) && !self.entities.abate_palco.envolve(id) {
+                        self.particles.death_poof(&env, pos, w, h);
+                    }
+                }
+            });
+            // World.updateEntities: o próprio jogador desmonta do veículo que morreu.
+            if died.iter().any(|d| Some(d.0) == self.player.riding) {
+                self.player.riding = None;
+            }
+            self.entities.died = died;
+        }
+        // Caixa-preta: onde o servidor diz que o último alvo está (o KB que ele levou).
+        if let Some(e) = self.caixa.alvo_recente().and_then(|id| self.entities.list.get(&id)) {
+            self.caixa.registrar(crate::caixa_preta::Registro::Alvo { tick, id: e.id, pos: e.server });
+        }
         for e in self.entities.list.values_mut() {
             if let Some((thunder, explode)) = e.obj.thunder.take() {
                 self.sound.play("ambient.weather.thunder", 10000.0, thunder, e.pos);
@@ -1529,7 +2226,8 @@ impl Game {
         self.entities.tick_wither_heads((self.player.pos, self.player.eye_height()));
         // WorldClient.tick: setTotalWorldTime(+1).
         self.entities.world_age += 1;
-        self.entities.tick_objects(&self.world, &self.table);
+        let own = self.entities.own_id.filter(|_| !self.player.spectator).map(|id| (id, self.player.bb));
+        self.entities.tick_objects(&self.world, &self.table, own);
         if out.abilities {
             self.send_abilities();
         }
@@ -1641,7 +2339,96 @@ impl Game {
                 }
             }
             self.particles.random_display_ticks(&env, feet);
+            // Aura do LzTweaks: só visual, só no cliente; some invisível ou espectador.
+            let invisivel = self.entities.own_id.and_then(|id| self.entities.list.get(&id)).is_some_and(|e| e.invisible());
+            let mov = self.player.pos - self.player.prev;
+            let cx = crate::aura::Contexto {
+                tick: self.hud.ticks,
+                pes: self.player.pos,
+                mov,
+                no_chao: self.player.on_ground,
+                pulou: self.player.input.jump,
+                correndo: self.player.sprinting,
+                agachado: self.player.sneaking,
+                oculto: invisivel || self.player.spectator,
+                frente: crate::aura::frente_do_yaw(self.player.yaw),
+                corpo: crate::aura::frente_do_yaw(self.player.render_yaw_offset),
+            };
+            self.aura_fx.tick(&self.aura, &cx);
+            self.aura_classica.tick(&self.aura, &cx, self.camera.third_person == 0);
+            for p in self.aura_classica.lote().iter() {
+                let (id, pos, vel, ajuste) = p.particula(cx.pes, cx.mov);
+                self.particles.spawn_tuned(&env, id, pos, vel, &ajuste);
+            }
+            self.trilha_fx.tick(&self.trilha, &cx);
+            self.explosao_fx.tick(&env, self.hud.ticks);
+            // Pet do LzTweaks: só visual, só no cliente; some invisível ou espectador.
+            {
+                use crate::pets::base::Particula as P;
+                let olho = self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0);
+                let (yaw, pitch) = ((self.player.yaw as f64).to_radians(), (self.player.pitch as f64).to_radians());
+                let dono = crate::pets::base::Dono {
+                    pes: self.player.pos.to_array(),
+                    yaw: self.player.yaw as f64,
+                    olho: olho.to_array(),
+                    olhar: [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()],
+                    agachado: self.player.sneaking,
+                    correndo: self.player.sprinting,
+                    no_chao: self.player.on_ground,
+                    voando: self.player.flying,
+                };
+                // O Spotify só é lido com a tela de música aberta ou com a Caixa de Som no mundo (para o woofer bater).
+                let caixa = self.pets.id_vivo() == Some("caixa_de_som");
+                self.spot.ritmo(if self.musica.is_some() {
+                    crate::spot::Ritmo::Tela
+                } else if caixa {
+                    crate::spot::Ritmo::Fundo
+                } else {
+                    crate::spot::Ritmo::Parado
+                });
+                let sinais = crate::pets::Sinais { pulo: self.player.input.jump, golpe: std::mem::take(&mut self.pet_golpe), oculto: invisivel || self.player.spectator, musica: caixa && self.spot.tocando() };
+                let mundo = crate::pets::mundo::Mundo::new(&self.world, &self.table);
+                self.pets.tick(&self.pet, &mundo, self.spawned.then_some(&dono), &sinais);
+                // MINE_RS_TEST_PET_CLIQUE=tick[e]: um clique no pet nesse tick (`e` no fim = esquerdo), para os prints.
+                static CLIQUE_DE_TESTE: std::sync::OnceLock<Option<(u64, bool)>> = std::sync::OnceLock::new();
+                let clique = *CLIQUE_DE_TESTE.get_or_init(|| {
+                    let v = crate::test_world::env("PET_CLIQUE")?;
+                    Some((v.trim_end_matches('e').parse().ok()?, v.ends_with('e')))
+                });
+                if let (Some((tick, esquerdo)), Some(raiz)) = (clique.filter(|c| c.0 == self.hud.ticks), self.pets.raiz()) {
+                    self.pets.clique(olho, (raiz + DVec3::new(0.0, 0.3, 0.0) - olho).normalize(), 64.0, esquerdo);
+                    let _ = tick;
+                }                let particulas = &mut self.particles;
+                self.pets.efeitos(|tipo, pos, vel, rgb| {
+                    // A partícula da 1.8.9 mais próxima de cada pedido (ids do `EnumParticleTypes`).
+                    let id = match tipo {
+                        P::Nuvem => 29,
+                        P::Fumaca => 11,
+                        P::Chama => 26,
+                        P::Faisca => 3,
+                        P::Coracao => 34,
+                        P::Nota => 23,
+                        P::Neve => 32,
+                        P::Critico => 9,
+                        P::Feliz => 21,
+                        P::Gota => 18,
+                        P::Lava => 27,
+                        P::Bruxa => 17,
+                        P::Runa => 25,
+                        P::Portal => 24,
+                        P::Gosma => 33,
+                        P::Bolha => 14,
+                        P::Po => 30,
+                    };
+                    // O pó de redstone leva a cor no lugar da velocidade (vermelho 0 viraria o vermelho padrão).
+                    let vel = if tipo == P::Po { DVec3::new(((rgb >> 16 & 255) as f64 / 255.0).max(0.001), (rgb >> 8 & 255) as f64 / 255.0, (rgb & 255) as f64 / 255.0) } else { vel };
+                    particulas.spawn_type(&env, id, pos, vel);
+                });
+            }
         });
+        self.explosao_de_teste();
+        self.buraco_de_teste();
+        self.buraco_tick();
     }
 
     /// Opção "LOD": quando o jogador muda de coluna (ou a opção muda), as seções cujo nível não serve mais
@@ -1677,84 +2464,87 @@ impl Game {
 
     fn schedule_meshes(&mut self) {
         self.review_lod_levels();
-        if self.world.dirty.is_empty() {
-            return;
-        }
-        // RenderGlobal.setupTerrain ("build near"): seções a até 16 blocos da seção dos pés são refeitas na hora
-        // (updateChunkNow), então o bloco colocado ou quebrado perto do jogador aparece no mesmo quadro.
         let feet = (
             (self.player.pos.x.floor() as i32) >> 4,
             (self.player.pos.y.floor() as i32) >> 4,
             (self.player.pos.z.floor() as i32) >> 4,
         );
-        let near: Vec<Key> = self.world.dirty.iter().copied().filter(|k| (k.0 - feet.0).abs() <= 1 && (k.1 - feet.1).abs() <= 1 && (k.2 - feet.2).abs() <= 1).collect();
-        for key in near {
-            self.world.dirty.remove(&key);
-            // Versão nova: um resultado em paralelo mais velho para a mesma seção é descartado.
-            *self.versions.entry(key).or_insert(0) += 1;
-            match self.world.snapshot(key.0, key.1, key.2) {
-                None => {
-                    self.vis.remove(&key);
-                    if let Some(r) = &mut self.renderer {
-                        r.remove(key);
-                    }
-                }
-                Some(p) => {
-                    self.lod_levels.remove(&key);
-                    let mesh = mesh_section(&p, [key.0 * 16, key.1 * 16, key.2 * 16], &self.table);
-                    self.vis.insert(key, mesh.visibility);
-                    if let Some(r) = &mut self.renderer {
-                        r.upload(key, mesh);
-                        self.chunk_updates += 1;
-                    }
-                }
-            }
+        let distance = |&(x, y, z): &Key| (x - feet.0).pow(2) + (y - feet.1).pow(2) + (z - feet.2).pow(2);
+        // RenderGlobal.setupTerrain ("build near"): seção com bloco trocado a até 16 blocos da seção dos pés é refeita
+        // na hora (updateChunkNow), com as vizinhas que ele encosta, então o bloco colocado ou quebrado aparece no
+        // mesmo quadro. Chunks recém-carregados vão pela fila.
+        let near = |&(x, y, z): &Key| (x - feet.0).abs() <= 1 && (y - feet.1).abs() <= 1 && (z - feet.2).abs() <= 1;
+        let nearby_edits: Vec<_> = self.edited_sections.drain().filter(|key| near(key) && self.world.dirty.contains(key)).collect();
+        for key in nearby_edits {
+            self.rebuild_section(key, true);
         }
-        let pc = (
-            (self.player.pos.x.floor() as i32) >> 4,
-            (self.player.pos.y.floor() as i32) >> 4,
-            (self.player.pos.z.floor() as i32) >> 4,
-        );
+        let budget = MESH_BATCH.min(MESH_BUDGET.saturating_sub(self.mesh_in_flight));
+        if budget == 0 || self.world.dirty.is_empty() {
+            return;
+        }
         let mut keys: Vec<Key> = self.world.dirty.iter().copied().collect();
-        keys.sort_by_key(|k| (k.0 - pc.0).pow(2) + (k.1 - pc.1).pow(2) + (k.2 - pc.2).pow(2));
-        for key in keys.into_iter().take(MESH_BUDGET) {
-            self.world.dirty.remove(&key);
-            let version = {
-                let v = self.versions.entry(key).or_insert(0);
-                *v += 1;
-                *v
-            };
-            match self.world.snapshot(key.0, key.1, key.2) {
-                None => {
-                    self.vis.remove(&key);
-                    if let Some(r) = &mut self.renderer {
-                        r.remove(key);
-                    }
-                }
-                Some(p) => {
-                    let level = self.take_lod_level(key);
-                    let (tx, table) = (self.mesh_tx.clone(), self.table.clone());
-                    self.mesh_in_flight += 1;
-                    rayon::spawn(move || {
-                        let origin = [key.0 * 16, key.1 * 16, key.2 * 16];
-                        let mesh = if level == 0 { mesh_section(&p, origin, &table) } else { mc_world::lod::mesh_section_lod(&p, origin, &table, level) };
-                        let _ = tx.send(MeshDone { key, version, mesh });
-                    });
-                }
+        if keys.len() > budget {
+            keys.select_nth_unstable_by_key(budget, distance);
+            keys.truncate(budget);
+        }
+        keys.sort_unstable_by_key(distance);
+        for key in keys {
+            self.rebuild_section(key, false);
+        }
+    }
+
+    fn rebuild_section(&mut self, key: Key, immediate: bool) {
+        self.world.dirty.remove(&key);
+        self.vis.remove(&key);
+        let Some(snapshot) = self.world.snapshot(key.0, key.1, key.2) else {
+            self.versions.remove(&key);
+            self.lod_levels.remove(&key);
+            if let Some(r) = &mut self.renderer {
+                r.remove(key);
             }
+            return;
+        };
+        let origin = [key.0 * 16, key.1 * 16, key.2 * 16];
+        let level = self.take_lod_level(key);
+        if immediate {
+            self.versions.remove(&key);
+            let mesh = mesh_section(&snapshot, origin, &self.table);
+            self.upload_mesh(key, mesh);
+            return;
+        }
+        self.next_mesh_version += 1;
+        let version = self.next_mesh_version;
+        self.versions.insert(key, version);
+        let (tx, table) = (self.mesh_tx.clone(), self.table.clone());
+        self.mesh_in_flight += 1;
+        rayon::spawn_fifo(move || {
+            let mesh = if level == 0 {
+                mesh_section(&snapshot, origin, &table)
+            } else {
+                mc_world::lod::mesh_section_lod(&snapshot, origin, &table, level)
+            };
+            let _ = tx.send(MeshDone { key, version, mesh });
+        });
+    }
+
+    fn upload_mesh(&mut self, key: Key, mesh: MeshData) {
+        self.vis.insert(key, mesh.visibility);
+        if let Some(r) = &mut self.renderer {
+            r.upload(key, mesh);
+            self.chunk_updates += 1;
         }
     }
 
     fn collect_meshes(&mut self) {
-        while let Ok(d) = self.mesh_rx.try_recv() {
+        for _ in 0..MESH_BATCH {
+            let Ok(d) = self.mesh_rx.try_recv() else { break };
             self.mesh_in_flight = self.mesh_in_flight.saturating_sub(1);
-            if self.versions.get(&d.key) != Some(&d.version) || !self.world.columns.contains_key(&(d.key.0, d.key.2)) {
+            if self.versions.get(&d.key) != Some(&d.version) {
                 continue;
             }
-            self.vis.insert(d.key, d.mesh.visibility);
-            if let Some(r) = &mut self.renderer {
-                r.upload(d.key, d.mesh);
-                self.chunk_updates += 1;
+            self.versions.remove(&d.key);
+            if !self.world.dirty.contains(&d.key) && self.world.columns.contains_key(&(d.key.0, d.key.2)) {
+                self.upload_mesh(d.key, d.mesh);
             }
         }
     }
@@ -1763,8 +2553,11 @@ impl Game {
     /// coberta ou minimizada: o servidor precisa receber os 20 pacotes de
     /// movimento por segundo ou expulsa por "lag".
     fn update(&mut self, el: &ActiveEventLoop) {
+        self.closing_connections.retain(|worker| !worker.is_finished());
         self.poll_server_pack();
-        self.poll_login();
+        // Minecraft.runGameLoop: as `scheduledTasks` (todos os pacotes que chegaram, com o C0F dos S32 e o C06 dos
+        // S08) rodam antes do laço de `runTick`. Então um S12 chegado antes do tick vale para o golpe desse tick (o
+        // 0,6 do attackTargetEntityWithCurrentItem multiplica o KB), e o C0F sai antes do C02, como no Java.
         if let Some(reason) = self.pump_network() {
             println!("desconectado: {}", crate::hud::plain(&reason));
             // GuiDisconnected: "Conexão perdida" em jogo, "Falha ao conectar" antes de entrar.
@@ -1774,12 +2567,19 @@ impl Game {
         while let Ok(msg) = self.stdin_rx.try_recv() {
             self.send(serverbound::chat(&msg));
         }
+        self.poll_sessao();
+        self.poll_login();
         let _ = el;
         let now = Instant::now();
         self.tick_acc += (now - self.last_update).as_secs_f64();
         self.last_update = now;
         let mut ran = 0;
         while self.tick_acc >= TICK && ran < MAX_CATCH_UP {
+            // MINE_RS_TEST_FOTOS: parado no tick da foto até ela sair.
+            if self.test.as_ref().is_some_and(|t| t.congelado(self.hud.ticks)) {
+                self.tick_acc = 0.0;
+                break;
+            }
             self.tick();
             self.tick_acc -= TICK;
             ran += 1;
@@ -1790,8 +2590,8 @@ impl Game {
         if let Some((_, ticks, _)) = &mut self.stats {
             *ticks += ran;
         }
-        self.schedule_meshes();
         self.collect_meshes();
+        self.schedule_meshes();
         let s = &self.menu.settings;
         let pc = ((self.player.pos.x.floor() as i32) >> 4, (self.player.pos.z.floor() as i32) >> 4);
         self.far.update(&self.world, &self.table, pc, s.lod_distance, s.render_distance.clamp(2, 32), self.renderer.as_mut());
@@ -1837,6 +2637,22 @@ impl Game {
                     self.player.yaw,
                     self.player.pitch
                 );
+                // MINE_RS_STATS_GPU=1: tempo de GPU por etapa nos últimos 5 s (sem mexer numa medição do benchmark ou da
+                // rota). Fica de fora por padrão: os timestamps dentro dos passes custam caro na Intel e mudariam o FPS
+                // medido aqui.
+                let gpu_on = std::env::var_os("MINE_RS_STATS_GPU").is_some();
+                if let (true, Some(r), None, None) = (gpu_on, &mut self.renderer, &self.bench, &self.rota) {
+                    if let Some(g) = r.gpu_resumo().filter(|g| !g.quadros.is_empty()) {
+                        let t = crate::rota::resumo(&g.quadros);
+                        let mut linha = format!("[gpu] {:.2} ms/quadro (p99 {:.2}, pior {:.2}):", t.media, t.p99, t.pior);
+                        for (n, ms) in g.etapas.iter().filter(|e| e.1 >= 0.005) {
+                            linha += &format!(" {n} {ms:.2}");
+                        }
+                        println!("{linha}");
+                    }
+                    r.medir_gpu(false);
+                    r.medir_gpu(true);
+                }
                 // Jogadores vistos pelo cliente (testes de nametag e de rastreio).
                 for e in self.entities.list.values() {
                     if let crate::entities::Kind::Player { name, .. } = &e.kind {
@@ -1872,8 +2688,20 @@ impl Game {
     }
 
     fn frame(&mut self, el: &ActiveEventLoop) {
+        self.bench_frame();
+        self.caixa.novo_quadro();
+        if let Some(r) = &mut self.rota {
+            r.quadro();
+            if r.terminou() {
+                self.fim_da_rota();
+                el.exit();
+                return;
+            }
+        }
         let t_quadro = Instant::now();
         self.ceu_de_teste();
+        // Features.render (RenderTickEvent START): o horário fixo também a cada quadro.
+        self.lz_fixed_time();
         if let Some((_, _, frames)) = &mut self.stats {
             *frames += 1;
         }
@@ -1885,8 +2713,13 @@ impl Game {
                 r.write_ui(x, y, img.width(), img.height(), img.as_raw());
             }
         }
+        // Zoom e Perspective FOV do LzTweaks mexem no FOV só deste quadro.
+        let (zoom_factor, persp_fov) = self.lz.frame(Instant::now(), self.camera.fov_setting);
+        self.camera.free_look = self.lz.perspective;
         let p = &self.player;
-        let alpha = (self.tick_acc / TICK).min(1.0);
+        // Parado para uma foto de teste: o quadro mostra o tick inteiro, sempre igual.
+        let congelado = self.test.as_ref().is_some_and(|t| t.congelado(self.hud.ticks));
+        let alpha = if congelado { 1.0 } else { (self.tick_acc / TICK).min(1.0) };
         let pos = p.prev.lerp(p.pos, alpha);
         // S43: a câmera nos olhos de outra entidade (o espectador vendo um jogador).
         let watched = self.view_entity.and_then(|id| self.entities.list.get(&id)).map(|e| {
@@ -1898,9 +2731,25 @@ impl Game {
         });
         self.camera.eye_override = watched.as_ref().map(|w| w.1);
         self.entities.hidden_view = self.view_entity.filter(|_| watched.is_some() && self.camera.third_person == 0);
+        self.entities.sumidos = self.buraco_fx.sumidos();
+        self.entities.engolindo = self.buraco_fx.engolindo();
         let p = watched.as_ref().map_or(p, |w| &w.0);
-        let view = self.camera.view(p, &self.world, &self.table, alpha as f32);
-        let (look_yaw, look_pitch) = (p.yaw, p.pitch);
+        let mut view = self.camera.view(p, &self.world, &self.table, alpha as f32);
+        view.fov = persp_fov.unwrap_or(view.fov / zoom_factor);
+        let (look_yaw, look_pitch) = self.lz.perspective.unwrap_or((p.yaw, p.pitch));
+        // Explosões do LzTweaks: o tempo do quadro e, com a opção ligada, o tremor (só a imagem gira: a mira, o
+        // yaw e o movimento do jogador não mudam).
+        let explosao_vista = crate::explosao::Vista { tick: self.hud.ticks, parcial: alpha, olho: view.eye };
+        let buraco_vista = crate::buraco_negro::Vista { tick: self.hud.ticks, parcial: alpha, olho: view.eye };
+        self.buraco_olho = view.eye;
+        let abate_vista = crate::abate::Vista::da_visao(alpha as f32, view.eye.as_vec3(), &view.view, (self.hud.ticks as f64 + alpha) as f32 / crate::abate::TPS);
+        if self.explosao.tremor {
+            if let Some((y, p)) = self.explosao_fx.tremor(&explosao_vista) {
+                let tremor = glam::Mat4::from_rotation_x(p.to_radians()) * glam::Mat4::from_rotation_y(y.to_radians());
+                view.view = tremor * view.view;
+                view.sky = tremor * view.sky;
+            }
+        }
         let cam = Camera {
             eye: view.eye.as_vec3(),
             yaw: look_yaw,
@@ -1917,20 +2766,25 @@ impl Game {
                 pt: alpha as f32,
                 feet: [pos.x, pos.y, pos.z],
                 pos: [p.pos.x, p.pos.y, p.pos.z],
-                eye_height: p.eye_height(),
+                // A altura do olho da câmera deste quadro (a suave do agachar 1.7 ou a da entidade do S43).
+                eye_height: self.camera.eye_override.unwrap_or_else(|| self.camera.own_eye(p, alpha as f32)) as f64,
                 yaw: p.yaw,
                 pitch: p.pitch,
                 render_distance: self.menu.settings.render_distance,
                 lod_far: if self.far.active() { (self.menu.settings.lod_distance * 16) as f32 } else { 0.0 },
                 fancy: self.menu.settings.fancy_graphics,
-                clouds: self.menu.settings.clouds,
-                gamma: self.menu.settings.gamma,
+                clouds: self.visuals.cloud_mode(self.menu.settings.clouds),
+                // Features.tick (Fullbright): gammaSetting = level enquanto ligado.
+                gamma: self.lz.fullbright.unwrap_or(self.menu.settings.gamma),
                 fx: Default::default(),
             },
         );
         self.prof.add(1, t);
         let sky = atm.sky;
         self.ui.clear();
+        // Vidro líquido nos HUDs e menus dos mods quando a superfície aceita cópia (MINE_RS_SEM_VIDRO desliga).
+        self.ui.glass_enabled = self.lz_glass.0 && self.renderer.as_ref().is_some_and(|r| r.glass_available()) && !crate::test_world::sem_vidro();
+        self.ui.glass_tune = self.lz_glass.1;
         let size = self.renderer.as_ref().map_or((1280, 720), |r| r.size());
         let gui_scale = self.gui_scale();
         let new_cfg = {
@@ -1978,7 +2832,25 @@ impl Game {
             };
             // EntityRenderer.updateCameraAndRender: renderGameOverlay com a GUI à mostra ou uma tela aberta.
             if self.gui_visible() {
-                self.hud.draw(&mut self.ui, size.0 as f32 / gui_scale, size.1 as f32 / gui_scale, partial, &debug);
+                self.hud.lz_bounds.clear();
+                self.build_lz_glyphs(gui_scale);
+                // GuiIngameForge.renderCrosshairs → ClientHud.crosshair (Pre CROSSHAIRS): antes do resto da HUD.
+                if self.lz_crosshair_on() {
+                    let on_player = self.target_entity.and_then(|(id, _)| self.entities.list.get(&id)).is_some_and(|e| matches!(e.kind, crate::entities::Kind::Player { .. }));
+                    if let Some(m) = &self.lz_huds.crosshair {
+                        m.draw(&mut self.ui, size.0 as f32 / gui_scale, size.1 as f32 / gui_scale, on_player);
+                    }
+                }
+                self.hud.locked_hotbar = self.inv.locked_hotbar;
+                self.hud.lz_covered = self.mush.as_ref().is_some_and(|m| m.covering());
+                self.hud.menu_cover = self.lz_menu.as_ref().filter(|_| self.menu.screen == crate::menu::Screen::LzModules).and_then(|m| m.cover());
+                self.hud.draw(&mut self.ui, size.0 as f32 / gui_scale, size.1 as f32 / gui_scale, partial, &debug, self.lz_font.as_ref());
+                if self.lz.waypoint_keys.is_some() && !self.hud.show_debug && !self.inv.is_open() {
+                    if let Some(label) = self.waypoints.label(&self.waypoint_world(), self.player.pos, look_yaw) {
+                        let x = (size.0 as f32 / gui_scale - self.ui.text_width(&label)) * 0.5;
+                        self.ui.text(x, 31.0, &label, 0xFFE1A0, true);
+                    }
+                }
             }
             if self.sleep_gui {
                 // `GuiSleepMP`: o botão `multiplayer.stopSleeping` por cima do chat.
@@ -2001,15 +2873,29 @@ impl Game {
         self.entities.entity_shadows = self.menu.settings.entity_shadows;
         self.entities.viewer_spectator = self.player.spectator;
         self.entities.front_view = self.camera.third_person == 2;
+        // Nametags.own: o próprio nome em terceira pessoa (o Perspective força a de costas).
+        self.entities.own_label = (self.spawned && self.camera.third_person != 0 && !self.hide_gui && !self.player.spectator && self.hud.track.flags & 0x20 == 0)
+            .then(|| (self.player.prev.lerp(self.player.pos, alpha).as_vec3(), self.name.clone(), self.player.sneaking));
+        self.entities.pet_label = self.pets.emote(alpha).filter(|_| !self.hide_gui).map(|(at, texto, rgb)| (at.as_vec3(), format!("§{}{texto}", crate::pets::cor_legada(rgb))));
+        let t = Instant::now();
+        let visible = self.renderer.as_ref().map(|r| {
+            let sc = Scene { world: &self.world, vis: &self.vis, table: &self.table, cam: &cam, planes: r.cam_planes(&cam), rear_view: self.camera.third_person == 2, spectator: self.hud.gamemode == 3 };
+            visible_sections(&sc, &mut self.bfs)
+        });
+        self.prof.add(8, t);
         let t = Instant::now();
         let mut front = 0..0;
         let mut models = match &mut self.renderer {
             Some(r) => {
                 self.entities.world_time = self.time_of_day.abs();
-                self.entities.draw(&cam, alpha as f32, &self.world, r, &mut self.jar, &mut self.ui, cam.view_distance, &mut self.items, &self.table, Some(crate::entities::Anchor::of_player(&self.player)))
+                let occlusion = visible.as_ref().filter(|v| !v.is_empty() && self.perf.occlusion && r.shaderpack_name().is_none() && !self.player.spectator)
+                    .map(|v| Occlusion { visible: v, meshed: &self.vis, dirty: &self.world.dirty });
+                self.entities.draw(&cam, alpha as f32, &self.world, r, &mut self.jar, &mut self.ui, cam.view_distance, &mut self.items, &self.table, Some(crate::entities::Anchor::of_player(&self.player)), occlusion.as_ref())
             }
             None => Vec::new(),
         };
+        // Os corpos capturados neste desenho viram efeitos de abate.
+        self.abate_fx.receber(&self.abate, &mut self.entities.abate_palco);
         self.prof.add(3, t);
         // RenderGlobal.renderWorldBorder: a parede vai com a mistura (770, 1) e o desvio de profundidade do TNT.
         if self.spawned {
@@ -2027,7 +2913,8 @@ impl Game {
         let mut hand = None;
         if self.spawned && !self.player.spectator {
             let light = crate::entities::light_at(&self.world, self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0));
-            if self.camera.third_person == 0 {
+            // RenderGlobal/renderHand: dormindo, o próprio corpo é desenhado (deitado) e a mão não, também na 1ª pessoa.
+            if self.camera.third_person == 0 && !self.player.sleep.sleeping {
                 if let Some(r) = &mut self.renderer {
                     let session_uuid = self.session.as_ref().map(|s| s.uuid.clone());
                     let skin = self.entities.local_skin(r, &mut self.jar, &self.name, session_uuid.as_deref());
@@ -2044,9 +2931,13 @@ impl Game {
                         let arms = skin.filter(|_| self.hud.track.flags & 0x20 == 0).map(|(t, s)| (t, s, parts));
                         self.first_person.build(&self.player, alpha as f32, view.hand_base, light, arms, fishing, &mut self.items, &mut self.jar, &self.table, r, self.entities.maps_textures())
                     };
+                    let mut models = models;
+                    if self.world_directions_on() {
+                        models.push(self.world_directions_item(&view, h));
+                    }
                     // renderOverlays: no cliente o `fire` é zerado, então `isBurning` é só o bit 0 do metadado.
                     let mut overlays = Vec::new();
-                    if self.hud.track.flags & 1 != 0 {
+                    if self.hud.track.flags & 1 != 0 && self.visuals.fire_overlay {
                         if let Some(geo) = crate::fx::first_person_fire(&self.table) {
                             overlays.push(mc_render::DrawItem { tex: mc_render::Tex::Blocks, geo, translucent: true });
                         }
@@ -2073,48 +2964,128 @@ impl Game {
                 }
             }
         }
+        // Espectador em primeira pessoa: sem mão, mas o renderWorldDirections roda igual.
+        if hand.is_none() && self.spawned && self.player.spectator && self.world_directions_on() {
+            if let Some(r) = &self.renderer {
+                let (w, h) = r.size();
+                let far = self.menu.settings.render_distance.clamp(2, 32) as f32 * 16.0;
+                let proj = glam::Mat4::perspective_rh(view.hand_fov.to_radians(), w as f32 / h.max(1) as f32, 0.05, far * 2.0);
+                hand = Some(mc_render::HandPass { proj, models: vec![self.world_directions_item(&view, h)], overlays: Vec::new() });
+            }
+        }
         self.prof.add(4, t);
         let t = Instant::now();
         if let Some(r) = &mut self.renderer {
             let partial = (self.tick_acc / TICK) as f32;
-            models.extend(self.tiles.draw(&cam, partial, &self.world, r, &mut self.jar, self.entities.textures_mut(), &mut self.ui));
+            let occlusion = visible.as_ref().filter(|v| !v.is_empty() && self.perf.occlusion && self.perf.cull_tiles && r.shaderpack_name().is_none() && !self.player.spectator)
+                .map(|v| Occlusion { visible: v, meshed: &self.vis, dirty: &self.world.dirty });
+            models.extend(self.tiles.draw(&cam, partial, &self.world, r, &mut self.jar, self.entities.textures_mut(), &mut self.ui, occlusion.as_ref()));
         }
         self.prof.add(5, t);
         let t = Instant::now();
         self.particles.setting = self.menu.settings.particles;
-        let particles = match &mut self.renderer {
+        let mut particles = std::mem::take(&mut self.particle_batch);
+        match &mut self.renderer {
             Some(r) => {
+                let planes = if self.perf.cull_particles && r.shaderpack_name().is_none() {
+                    crate::entities::frustum_planes(&cam, r.size())
+                } else {
+                    None
+                };
                 let jar = &mut self.jar;
                 let mut load = |name: &str| jar.texture(name).map(|img| r.create_texture(img.width(), img.height(), img.as_raw()));
                 let pt = match crate::particles::Particles::test_hook() {
                     Some((_, t)) if self.hud.ticks >= t => 0.5,
                     _ => alpha as f32,
                 };
-                penv!(self, env, { self.particles.draw(&env, &cam, pt, &mut load) })
+                penv!(self, env, { self.particles.draw_into(&mut particles, &env, &cam, pt, planes, &mut load) });
+                // Aura nova e trilha do LzTweaks: o atlas dos sprites sai do código na primeira vez que uma aparece.
+                if self.aura.nova().is_some() && self.aura.ligada || self.trilha.ligada {
+                    use crate::aura::atlas;
+                    let tex = *self.aura_tex.get_or_insert_with(|| r.create_texture_smooth(atlas::TAM as u32, atlas::TAM as u32, &atlas::gerar()));
+                    let vista = crate::aura::Vista { parcial: alpha, primeira_pessoa: self.camera.third_person == 0 };
+                    self.aura_fx.desenhar(&self.aura, &vista, tex, &mut particles);
+                    let vista = crate::aura::trilha::Vista { parcial: alpha, olho: cam.eye.as_dvec3() };
+                    self.trilha_fx.desenhar(&self.trilha, &vista, tex, &mut particles);
+                }
+                // Explosões do LzTweaks: o mesmo atlas de brilho.
+                if self.explosao_fx.ativo() {
+                    use crate::aura::atlas;
+                    let tex = *self.aura_tex.get_or_insert_with(|| r.create_texture_smooth(atlas::TAM as u32, atlas::TAM as u32, &atlas::gerar()));
+                    self.explosao_fx.desenhar(&explosao_vista, tex, &mut particles);
+                }
+                // Buraco negro: os brilhos no mesmo atlas (a distorção vai no `Frame::lentes`).
+                if self.buraco_fx.ativo() {
+                    use crate::aura::atlas;
+                    let tex = *self.aura_tex.get_or_insert_with(|| r.create_texture_smooth(atlas::TAM as u32, atlas::TAM as u32, &atlas::gerar()));
+                    self.buraco_fx.desenhar(&buraco_vista, tex, &mut particles);
+                }
             }
-            None => Default::default(),
-        };
+            None => {
+                particles.instances.clear();
+                particles.draws.clear();
+            }
+        }
         self.prof.add(6, t);
         let t = Instant::now();
+        // Pet do LzTweaks: a geometria do quadro, a sombra no chão e o balão de emote.
+        if let Some(r) = &mut self.renderer {
+            let (world, jar) = (&self.world, &mut self.jar);
+            // Transparência pontilhada: a cobertura vai no alfa dos vértices e o bit `DITHER` escolhe o passe.
+            let pontilhado = self.pet.pontilhado(cam.eye);
+            if let Some(d) = self.pets.desenhar(alpha, self.hud.ticks, &|p| crate::entities::light_at(world, p), &mut |nome| jar.texture(nome), pontilhado) {
+                let tex = self.pets.textura(r) | if pontilhado.is_some() { mc_render::DITHER } else { 0 };
+                if !d.opaco.is_empty() {
+                    models.push(DrawItem { tex: Tex::Custom(tex), geo: d.opaco, translucent: false });
+                }
+                if !d.translucido.is_empty() {
+                    models.push(DrawItem { tex: Tex::Custom(tex), geo: d.translucido, translucent: true });
+                }
+                if let Some((pos, raio)) = self.pets.sombra(alpha).filter(|_| self.entities.entity_shadows) {
+                    let d2 = (pos.as_vec3() - cam.eye).length_squared() as f64;
+                    // A sombra some junto com o pet (a cobertura da raiz dele).
+                    let forca = crate::fx::shadow_strength(d2, 0.7) * pontilhado.map_or(1.0, |p| p.cobertura(pos.as_vec3()) as f32 / 255.0);
+                    if forca > 0.0 {
+                        if let Some(tex) = self.entities.textures_mut().jar(r, &mut self.jar, "misc/shadow") {
+                            let mut geo = mc_world::mesh::Geometry::default();
+                            crate::fx::shadow(&mut geo, &self.world, &self.table, pos, raio, forca, self.entities.world_time, crate::entities::light_at(&self.world, pos));
+                            models.push(DrawItem { tex: Tex::Custom(tex), geo, translucent: true });
+                        }
+                    }
+                }
+            }
+        }
+        // Features.hitboxes (RenderWorldLastEvent).
+        if let Some(hb) = self.lz.hitbox {
+            models.push(DrawItem { tex: Tex::Ui, geo: self.lz_hitboxes_geo(&hb, alpha as f32), translucent: true });
+        }
         if self.debug_boxes {
             models.push(DrawItem { tex: Tex::Ui, geo: self.debug_boxes_geo(alpha as f32), translucent: true });
         }
         models.extend(self.guardian_beams(alpha as f32));
-        let lines = self.fishing_lines(alpha as f32);
-        if !lines.indices.is_empty() {
+        let line_px = self.renderer.as_ref().map_or(0.0, |r| 2.0 * (cam.fov_deg.to_radians() as f64 / 2.0).tan() / r.size().1.max(1) as f64);
+        let mut lines = std::mem::take(&mut self.fishing_geo);
+        self.fishing_lines(&mut lines, alpha as f32, view.eye, line_px);
+        // O buffer vai no quadro e volta depois do `render` (vazio, fica guardado aqui mesmo).
+        let lines_at = if lines.is_empty() {
+            self.fishing_geo = lines;
+            None
+        } else {
             models.push(DrawItem { tex: Tex::Ui, geo: lines, translucent: false });
-        }
+            Some(models.len() - 1)
+        };
         // isDrawBlockOutline: só com a GUI à mostra.
         // EntityRenderer.renderWorld: getMouseOver a cada quadro, com o olhar deste quadro.
         if self.spawned && self.grabbed {
             self.refresh_target();
         }
-        if let Some(hit) = self.target.as_ref().filter(|_| !self.hide_gui) {
-            models.push(DrawItem { tex: Tex::Ui, geo: interact::outline(&self.world, &self.table, hit, white_uv()), translucent: true });
+        // isDrawBlockOutline: o espectador não desenha o contorno (só nos baús, que não foi portado).
+        if let Some(hit) = self.target.as_ref().filter(|_| !self.hide_gui && self.hud.gamemode != 3) {
+            models.push(DrawItem { tex: Tex::Ui, geo: interact::outline(&self.world, &self.table, hit, white_uv(), self.lz.outline.0, self.lz.outline.1, self.lz.outline_fill), translucent: true });
         }
-        if let Some((pos, _, progress)) = self.digging {
-            let stage = (progress * 10.0) as usize;
-            models.push(DrawItem { tex: Tex::Blocks, geo: interact::cracks(&self.table, pos, stage), translucent: true });
+        // RenderGlobal.drawBlockDamageTexture da própria quebra (o sendBlockBreakProgress do PlayerControllerMP).
+        if let Some((pos, stage)) = self.controle.rachadura().filter(|(p, _)| self.world.block(p.0, p.1, p.2) != 0) {
+            models.push(DrawItem { tex: Tex::Blocks, geo: interact::cracks(&self.table, pos, stage as usize), translucent: true });
         }
         // RenderGlobal.drawBlockDamageTexture: as rachaduras das outras entidades (some depois de 400 ticks).
         let now = self.hud.ticks;
@@ -2132,12 +3103,60 @@ impl Game {
                 player_team: sb.player_team.clone(),
                 teams: sb.teams.iter().map(|(k, t)| (k.clone(), (t.prefix.clone(), t.suffix.clone(), t.visibility))).collect(),
                 own_team: sb.player_team.get(&self.name).cloned(),
+                see_invisible: sb.teams.iter().filter(|(_, t)| t.see_friendly_invisibles).map(|(k, _)| k.clone()).collect(),
                 below: sb.below_name.as_ref().and_then(|o| Some((sb.objectives.get(o)?.clone(), sb.scores.get(o).cloned().unwrap_or_default()))),
             };
+        }
+        if let Some(m) = self.test_mouse {
+            self.inv.mouse = m;
+        }
+        if self.renderer.is_some() {
+            // MINE_RS_TEST_MUSICA=1: a tela de música da Caixa de Som aberta (com MINE_RS_TEST_SPOT, dados de mentira).
+            static MUSICA_ABERTA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.hud.ticks >= 40 && crate::test_world::musica_ligada() && !MUSICA_ABERTA.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                self.abrir_musica();
+            }
+            // MINE_RS_TEST_SPOT_TOCAR=<uri>: com a tela de música aberta, pede essa faixa uma vez (teste do som nativo).
+            static TOCOU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if self.hud.ticks >= 240 && self.musica.is_some() && !TOCOU.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if let Some(uri) = crate::test_world::env("SPOT_TOCAR") {
+                    self.spot.pedir(crate::spot::Pedido::Tocar(vec![uri]));
+                }
+            }
+            if self.spawned && self.mush.is_some() {
+                if let Some(poses) = self.test_mush_busca.take() {
+                    self.abrir_busca_mush(KeyCode::Enter);
+                    for pose in poses.split(';') {
+                        if self.mush.as_mut().is_none_or(|m| m.busca_pose(pose)) {
+                            self.fechar_busca_mush();
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(poses) = self.test_lzmenu.take() {
+                self.open_lz_menu();
+                // Várias poses separadas por `;`, na ordem (`ajustes:2;of:ofSky=0;fechar`).
+                for pose in poses.split(';') {
+                    let Some(m) = self.lz_menu.as_mut() else { break };
+                    let out = m.test_pose(pose);
+                    self.lz_menu_out(out);
+                }
+            }
         }
         if self.spawned {
             let (w, h) = (size.0 as f32 / gui_scale, size.1 as f32 / gui_scale);
             let mut wanted: Vec<IconKey> = (0..9).filter_map(|i| self.inv.hotbar(i).map(icon_key)).collect();
+            if self.lz_huds.armor.is_some() {
+                wanted.extend((5..=8).filter_map(|i| self.inv.player.get(i).and_then(Option::as_ref)).map(icon_key));
+            }
+            // Os ícones fixos do Contador de itens e dos Recursos (`new ItemStack(...)` do `itemLines`).
+            for m in &self.lz_huds.items {
+                wanted.extend(m.lines(None).iter().map(|(s, _, _)| icon_key(s)));
+            }
+            if self.mush.is_some() {
+                wanted.push(icon_key(&bed_item()));
+            }
             if self.inv.is_open() {
                 wanted.extend(self.inv.visible_items());
             }
@@ -2147,16 +3166,32 @@ impl Game {
                     self.ensure_icon(key);
                 }
             }
-            if self.hud.gamemode != 3 && self.gui_visible() {
+            // Os itens da hotbar fazem parte da peça HOTBAR do VanillaHud.
+            let vh = self.hud.lz_vanilla;
+            if self.hud.gamemode != 3 && self.gui_visible() && !vh.is_some_and(|v| v.hide[0]) {
+                let saved = self.ui.transform;
+                self.ui.transform = vh.and_then(|v| v.transform(0, w.ceil() as i32, h.ceil() as i32)).or(saved);
                 let cx = (w / 2.0).floor();
                 for i in 0..9u8 {
                     if let Some(s) = self.inv.hotbar(i) {
                         draw_stack(&mut self.ui, s, cx - 90.0 + i as f32 * 20.0 + 2.0, h - 16.0 - 3.0, &self.icon_map);
                     }
                 }
+                self.ui.transform = saved;
             }
+            // ClientHud.overlay (RenderGameOverlayEvent.Post ALL): armadura e ping do LzTweaks, fora do F3 e fora
+            // da frente do Mush Overlay aberto (a tabela ficava ilegível com o texto deles por baixo).
+            if self.spawned && self.gui_visible() && !self.hud.show_debug && !self.hud.lz_covered {
+                self.draw_lz_huds(w, h, gui_scale);
+            }
+            if self.spawned && self.gui_visible() {
+                self.draw_mush(w, h, gui_scale);
+            }
+            self.hud.draw_pending_tab(&mut self.ui);
             if self.inv.is_open() {
                 self.inv.effects = self.hud.effects.clone();
+                // O PotionHud só desenha fora do F3 e com a HUD visível (F1).
+                self.inv.effects_in_hud = self.hud.lz_potions.is_some() && !self.hud.show_debug && self.gui_visible();
                 self.inv.draw(&mut self.ui, w, h, &self.icon_map, &self.lang);
                 self.drain_inv();
             }
@@ -2165,7 +3200,19 @@ impl Game {
             self.update_favicons();
             let (w, h) = (size.0 as f32 / gui_scale, size.1 as f32 / gui_scale);
             self.menu.in_game = self.spawned;
-            self.menu.draw(&mut self.ui, w, h);
+            if self.menu.screen == crate::menu::Screen::LzModules && self.musica.is_some() {
+                self.draw_musica(w, h, gui_scale);
+            } else if self.menu.screen == crate::menu::Screen::LzModules {
+                self.draw_lz_menu(w, h, gui_scale);
+            } else if self.menu.screen == crate::menu::Screen::MushBusca {
+                // Desenhada pelo `draw_mush`, dentro do painel do overlay.
+            } else {
+                self.menu.ctrl = self.ctrl_down();
+                self.menu.draw(&mut self.ui, w, h);
+            }
+            if self.menu.screen == crate::menu::Screen::DownloadTerrain && self.hud.chat_open {
+                self.hud.draw_chat_over_screen(&mut self.ui, w, h);
+            }
         }
         // Minecraft.runGameLoop: updateAchievementWindow depois de tudo, com o jogador no mundo.
         if self.spawned {
@@ -2182,24 +3229,61 @@ impl Game {
             self.sound.play_ui(name, 0.25, 1.0);
         }
         let crosshair = self.spawned && !self.inv.is_open() && self.menu.screen == crate::menu::Screen::None && !self.hide_gui;
-        let crosshair = crosshair && self.camera.third_person == 0;
+        let crosshair = crosshair && self.camera.third_person == 0 && !self.lz_crosshair_on() && self.show_crosshair();
         let gui_models = self.gui_models(size.0 as f32 / gui_scale, size.1 as f32 / gui_scale, &cam);
         self.prof.add(7, t);
-        // `setupTerrain`: a BFS a partir da seção do olho só passa por faces ligadas pelo ar.
-        let t = Instant::now();
-        let visible = self.renderer.as_ref().map(|r| {
-            let sc = Scene { world: &self.world, vis: &self.vis, table: &self.table, cam: &cam, planes: r.cam_planes(&cam), rear_view: self.camera.third_person == 2, spectator: self.hud.gamemode == 3 };
-            visible_sections(&sc)
-        });
-        self.prof.add(8, t);
+        // eyeBrightness do OptiFine: luz de bloco e de céu no olho, 0..240.
+        let eye_light = {
+            let (x, y, z) = (cam.eye.x.floor() as i32, cam.eye.y.floor() as i32, cam.eye.z.floor() as i32);
+            let sky_default = if self.world.has_sky { 15 } else { 0 };
+            if !(0..256).contains(&y) {
+                (sky_default, 0)
+            } else {
+                match self.world.columns.get(&(x >> 4, z >> 4)).and_then(|c| c.sections[(y >> 4) as usize].as_ref()) {
+                    Some(s) => {
+                        let l = s.light(mc_world::chunk::Section::index(x & 15, y & 15, z & 15)) as i32;
+                        (l >> 4, l & 15)
+                    }
+                    None => (sky_default, 0),
+                }
+            }
+        };
+        let biome = self.world.biome_at(cam.eye.x.floor() as i32, cam.eye.z.floor() as i32);
+        let (temperature, rainfall) = mc_world::gen_biomes::BIOMES.iter().find(|b| b.0 == biome).map_or((0.8, 0.4), |b| (b.2, b.3));
+        let shader_in = mc_render::shaderpack::ShaderInputs {
+            temperature,
+            rainfall,
+            eye_brightness: [eye_light.1 * 16, eye_light.0 * 16],
+            eye_in_water: crate::camera::eyes_in_water(&self.world, &self.player) as i32,
+            world: self.atmos.world,
+            pt: alpha as f32,
+            far: cam.view_distance,
+            sky_color: atm.sky_color,
+            screen_brightness: self.menu.settings.gamma as f32,
+            held_item_id: -1,
+            ..Default::default()
+        };
+        let blur = self.lz_blur_radius();
+        let rear_view = self.rear_draw(gui_scale, size);
         let far = self.far_frame();
-        let frame = Frame { far: far.as_ref(), cam: &cam, hand: hand.as_ref(), sky: &sky, sky_draws: &atm.sky_draws, weather_draws: &atm.weather_draws, late_draws: &atm.late_draws, models: &models, additive: &self.entities.additive, overlay: &self.entities.overlay, front: front.clone(), particles: &particles, ui: &self.ui, gui_scale, crosshair, gui_models: gui_models.as_ref(), visible: visible.as_ref() };
+        let abate_luz = self.abate_fx.luz(&abate_vista);
+        let abate_lote = self.abate_fx.desenhar(&abate_vista);
+        // A luz do quadro é uma só: a mais forte entre a da explosão, a do buraco negro e a do abate.
+        let forca = |l: &mc_render::LuzPontual| l.cor.iter().sum::<f32>();
+        let luz = [self.explosao_fx.luz(&explosao_vista), self.buraco_fx.luz(&buraco_vista), abate_luz].into_iter().flatten().max_by(|a, b| forca(a).total_cmp(&forca(b)));
+        let mut lentes = [mc_render::lente::Lente::default(); crate::buraco_negro::MAX_BURACOS];
+        let n_lentes = self.buraco_fx.lentes(&buraco_vista, &mut lentes);
+        let frame = Frame { far: far.as_ref(), rear_view, blur, shader: Some(&shader_in), cam: &cam, hand: hand.as_ref(), sky: &sky, sky_draws: atm.sky_draws.as_slice(), weather_draws: atm.weather_draws.as_slice(), late_draws: atm.late_draws.as_slice(), models: &models, additive: &self.entities.additive, overlay: &self.entities.overlay, labels: &self.entities.labels, front: front.clone(), overlay_far: self.entities.overlay_far, particles: &particles, ui: &self.ui, gui_scale, crosshair, gui_models: gui_models.as_ref(), visible: visible.as_ref(), luz, lentes: &lentes[..n_lentes], abate: abate_lote };
         let t = Instant::now();
         // MINE_RS_PRINT_DIR (testes no modo fora da tela): o arquivo "pedido" com um nome vira <nome>.png lido da GPU.
+        let foto = self.test.as_ref().filter(|t| t.congelado(self.hud.ticks) && t.parado_ha >= QUADROS_ANTES_DA_FOTO).and_then(|t| t.fotos.front()).map(|f| f.1.clone());
         if let (Some(dir), Some(r)) = (&self.print_dir, &mut self.renderer) {
             if let Ok(nome) = std::fs::read_to_string(dir.join("pedido")) {
                 let _ = std::fs::remove_file(dir.join("pedido"));
                 r.pedido_print = Some(dir.join(format!("{}.png", nome.trim())));
+            }
+            if let Some(nome) = &foto {
+                r.pedido_print = Some(dir.join(format!("{nome}.png")));
             }
         }
         if let Some(r) = &mut self.renderer {
@@ -2209,12 +3293,38 @@ impl Game {
                 return;
             }
         }
+        self.particle_batch = particles;
+        if let Some(i) = lines_at {
+            self.fishing_geo = std::mem::take(&mut models[i].geo);
+        }
+        if let Some(v) = visible {
+            self.bfs.reciclar(v);
+        }
+        if let Some(t) = &mut self.test {
+            if congelado {
+                t.parado_ha += 1;
+            }
+            if foto.is_some() {
+                t.fotos.pop_front();
+                t.parado_ha = 0;
+                if t.fotos.is_empty() {
+                    el.exit();
+                }
+            }
+        }
+        // RearView.render: o espelho para o próximo quadro, com o céu e a luz deste.
+        self.render_rear_view(&sky, [atm.sky_draws.as_slice(), atm.weather_draws.as_slice(), atm.late_draws.as_slice()], gui_scale, alpha as f32);
+        // As listas do céu voltam para a atmosfera: o próximo quadro reaproveita a memória delas.
+        self.atmos.reciclar(atm.sky_draws, atm.weather_draws, atm.late_draws);
         // render = só o trabalho da CPU; o tempo parado esperando a GPU vai para espera_gpu.
         let espera = self.renderer.as_ref().map_or(0, |r| r.espera_gpu.as_micros());
         self.prof.add(9, t);
         self.prof.mover(9, 10, espera);
         self.load_font_pages();
 
+        if let Some(r) = self.renderer.as_ref().filter(|_| self.prof.on) {
+            self.prof.add_render(r.cpu.tirar());
+        }
         self.prof.fim_quadro(t_quadro);
         self.hud.frames.add(self.last_frame.elapsed().as_nanos() as u64);
         self.last_frame = Instant::now();
@@ -2264,13 +3374,9 @@ impl Game {
         self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0)
     }
 
-    fn look(&self) -> DVec3 {
-        let (y, p) = ((self.player.yaw as f64).to_radians(), (self.player.pitch as f64).to_radians());
-        DVec3::new(-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos())
-    }
-
     /// `EntityPlayerSP.swingItem`: anima o braço e manda o C0A.
     fn swing(&mut self) {
+        self.pet_golpe = true;
         self.player.swing_item();
         self.send(serverbound::swing());
     }
@@ -2290,7 +3396,7 @@ impl Game {
             // ItemFood: `canEat` (fome ou sempre comestível, e não invulnerável).
             UseAction::Eat => (always || p.food_level < 20) && !p.invulnerable,
             // Poção de arremesso é atirada, não bebida.
-            UseAction::Drink => !(held.id == 373 && held.damage & 0x4000 != 0),
+            UseAction::Drink => !(held.id == 373 && held.damage & SPLASH_POTION != 0),
             UseAction::Block => true,
             // ItemBow: criativo ou com flecha no inventário.
             UseAction::Bow => p.creative || self.inv.player.iter().flatten().any(|s| s.id == 262),
@@ -2316,61 +3422,22 @@ impl Game {
             return;
         }
         let slot = 36 + self.hud.selected as usize;
-        let Some(Some(s)) = self.inv.player.get_mut(slot) else { return };
-        let Some(&(_, action, _, _)) = crate::item_use::ITEM_USE.iter().find(|u| u.0 == s.id) else { return };
+        let Some(Some(s)) = self.inv.player.get(slot) else { return };
+        let (id, count) = (s.id, s.count);
+        let Some(&(_, action, _, _)) = crate::item_use::ITEM_USE.iter().find(|u| u.0 == id) else { return };
         match action {
-            UseAction::Eat => {
-                s.count = s.count.saturating_sub(1);
-                if s.count == 0 {
-                    self.inv.player[slot] = None;
-                }
+            // ItemPotion: a pilha de uma vira o frasco vazio (objeto novo); o leite (balde) vira balde.
+            UseAction::Drink if count <= 1 => {
+                let (id, damage) = if id == 335 { (325, 0) } else { (374, 0) };
+                self.inv.player[slot] = Some(mc_protocol::nbt::Slot { id, count: 1, damage, nbt: None, raw_nbt: Vec::new() });
             }
-            // ItemPotion: a pilha de uma vira o frasco vazio; o leite (balde) vira balde.
-            UseAction::Drink => {
-                if s.count <= 1 {
-                    let (id, damage) = if s.id == 335 { (325, 0) } else { (374, 0) };
-                    *s = mc_protocol::nbt::Slot { id, count: 1, damage, nbt: None, raw_nbt: Vec::new() };
-                } else {
-                    s.count -= 1;
-                }
-            }
+            UseAction::Eat | UseAction::Drink => self.take_one_held(),
             _ => {}
         }
     }
 
     fn held(&self) -> Option<mc_protocol::nbt::Slot> {
         self.inv.hotbar(self.hud.selected).cloned()
-    }
-
-    /// Mira, quebra contínua e uso repetido (porte de Minecraft.clickMouse/rightClickMouse e PlayerControllerMP).
-    fn tick_interaction(&mut self, using_at_input: bool) {
-        // Minecraft.runTick: rightClickDelayTimer cai antes de tudo; updateController (C09) e getMouseOver(1.0F)
-        // antes das teclas.
-        self.right_delay = self.right_delay.saturating_sub(1);
-        self.sync_current_play_item();
-        self.refresh_target();
-        let active = self.grabbed && !self.hud.chat_open && !self.inv.is_open();
-        let using = using_at_input;
-        let attacks = std::mem::take(&mut self.attack_presses);
-        let uses = std::mem::take(&mut self.use_presses);
-        let picks = std::mem::take(&mut self.pick_presses);
-        // Com item em uso (espada defendendo, comendo, arco puxado) os cliques da fila são descartados.
-        if active && !using {
-            for _ in 0..attacks {
-                self.click_mouse();
-            }
-            for _ in 0..uses {
-                self.right_click_mouse();
-            }
-            for _ in 0..picks {
-                self.middle_click_mouse();
-            }
-        }
-        if self.right_down && active && self.right_delay == 0 && !self.player.is_using_item() {
-            self.right_click_mouse();
-        }
-        // sendClickBlockToController(currentScreen == null && attack.isKeyDown() && inGameHasFocus).
-        self.send_click_block_to_controller(self.left_down && active);
     }
 
     /// `Minecraft.middleClickMouse` + `ForgeHooks.onPickBlock`: o item do bloco mirado (`getPickBlock`, tabela
@@ -2406,34 +3473,6 @@ impl Game {
         self.send(crate::container_net::creative_slot(36 + slot as i16, Some(&stack)));
     }
 
-    /// `PlayerControllerMP.syncCurrentPlayItem`: o C09 só sai quando o slot mudou (no tick e antes das ações).
-    fn sync_current_play_item(&mut self) {
-        if self.hud.selected != self.current_player_item {
-            self.current_player_item = self.hud.selected;
-            self.send(serverbound::held_item_change(self.current_player_item as u16));
-        }
-    }
-
-    /// `Minecraft.sendClickBlockToController`: soltar o botão zera o `leftClickCounter`.
-    fn send_click_block_to_controller(&mut self, down: bool) {
-        if !down {
-            self.left_click_counter = 0;
-        }
-        if self.left_click_counter > 0 || self.player.is_using_item() {
-            return;
-        }
-        match self.target.filter(|_| down && self.target_entity.is_none()) {
-            Some(hit) => {
-                if self.world.block(hit.pos.0, hit.pos.1, hit.pos.2) != 0 && self.on_player_damage_block(hit.pos, hit.face) {
-                    self.particles.setting = self.menu.settings.particles;
-                    penv!(self, env, { self.particles.block_hit(&env, hit.pos, hit.face as usize) });
-                    self.swing();
-                }
-            }
-            None => self.reset_block_removing(),
-        }
-    }
-
     /// `EntityPlayer.getBreakSpeed` / `ForgeHooks.blockStrength` do bloco para o jogador agora.
     fn relative_hardness(&self, state: u16) -> f32 {
         let held = self.held();
@@ -2441,166 +3480,309 @@ impl Game {
         let in_water = crate::camera::eyes_in_water(&self.world, &self.player) && !helmet_aqua;
         let amp = |id| self.hud.effects.get(id).map(|e| e.amplifier);
         let mods = interact::DigMods { efficiency: held.as_ref().map_or(0, |h| h.enchantment_level(32)), haste: amp(3), fatigue: amp(4) };
+        // `mod_quebrarapido`: o multiplicador entra depois do cálculo vanilla (1.0 = vanilla).
         interact::break_speed(state >> 4, held.map(|h| h.id), self.player.on_ground, in_water, mods)
     }
 
-    /// `PlayerControllerMP.isHittingPosition`: mesmo bloco e mesmo item (dano só conta em item sem durabilidade).
-    fn is_hitting_position(&self, pos: (i32, i32, i32)) -> bool {
-        let held = self.held();
-        let same = match (&self.dig_item, &held) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.id == b.id && a.raw_nbt == b.raw_nbt && (damageable(b.id) || a.damage == b.damage),
-            _ => false,
-        };
-        pos == self.current_block && same
-    }
-
-    /// `PlayerControllerMP.clickBlock`.
-    fn click_block(&mut self, pos: (i32, i32, i32), face: u8) -> bool {
-        // PlayerControllerMP.clickBlock: aventura (sem isAllowEdit) só quebra o que o CanDestroy do item lista;
-        // fora da borda do mundo não quebra.
-        if self.hud.gamemode == 3 {
-            return false;
-        }
-        if self.hud.gamemode == 2 {
-            let block = self.world.block(pos.0, pos.1, pos.2) >> 4;
-            if !self.held().is_some_and(|h| crate::containers::tag_allows(&h, "CanDestroy", block)) {
-                return false;
-            }
-        }
-        if !self.border.contains(pos.0, pos.2) {
-            return false;
-        }
-        match self.hud.gamemode {
-            1 => {
-                self.send(serverbound::digging(0, pos, face));
-                self.click_block_creative(pos, face);
-                self.dig_delay = 5;
-                return true;
-            }
-            _ => {}
-        }
-        if self.digging.is_none() || !self.is_hitting_position(pos) {
-            if self.digging.is_some() {
-                self.send(serverbound::digging(1, self.current_block, face));
-            }
-            self.send(serverbound::digging(0, pos, face));
-            let state = self.world.block(pos.0, pos.1, pos.2);
-            if state != 0 && self.relative_hardness(state) >= 1.0 {
-                self.destroy_block(pos, state);
-            } else {
-                self.digging = Some((pos, face, 0.0));
-                self.current_block = pos;
-                self.dig_item = self.held();
-                self.dig_step = 0.0;
-            }
-        }
-        true
-    }
-
-    /// `PlayerControllerMP.clickBlockCreative`: fogo na face clicada apaga (`World.extinguishFire`); senão quebra.
-    fn click_block_creative(&mut self, pos: (i32, i32, i32), face: u8) {
+    /// `World.extinguishFire` (o `clickBlockCreative`): o fogo na face clicada apaga com o som 1004.
+    fn extinguish_fire(&mut self, pos: (i32, i32, i32), face: u8) -> bool {
         let d = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][face.min(5) as usize];
         let f = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
-        if self.world.block(f.0, f.1, f.2) >> 4 == 51 {
-            self.world.set_block(f.0, f.1, f.2, 0);
-            self.tiles.block_changed(f.0, f.1, f.2, 0);
-            if let Some(s) = crate::sound::effect_sound(1004, f, 0, &mut rand::thread_rng()) {
-                self.sound.play(&s.name, s.volume, s.pitch, s.pos);
-            }
-            return;
-        }
-        let state = self.world.block(pos.0, pos.1, pos.2);
-        self.destroy_block(pos, state);
-    }
-
-    /// `PlayerControllerMP.resetBlockRemoving`: ABORT com a face de baixo.
-    fn reset_block_removing(&mut self) {
-        if self.digging.take().is_some() {
-            self.send(serverbound::digging(1, self.current_block, 0));
-        }
-    }
-
-    /// `PlayerControllerMP.onPlayerDamageBlock`: um passo da quebra por tick com o botão segurado.
-    fn on_player_damage_block(&mut self, pos: (i32, i32, i32), face: u8) -> bool {
-        self.sync_current_play_item();
-        if self.dig_delay > 0 {
-            self.dig_delay -= 1;
-            return true;
-        }
-        if self.hud.gamemode == 1 {
-            self.dig_delay = 5;
-            self.send(serverbound::digging(0, pos, face));
-            self.click_block_creative(pos, face);
-            return true;
-        }
-        if !self.is_hitting_position(pos) {
-            return self.click_block(pos, face);
-        }
-        let state = self.world.block(pos.0, pos.1, pos.2);
-        if state == 0 {
-            self.digging = None;
+        if self.world.block(f.0, f.1, f.2) >> 4 != 51 {
             return false;
         }
-        let dmg = self.relative_hardness(state);
-        let total = {
-            let d = self.digging.get_or_insert((pos, face, 0.0));
-            d.2 += dmg;
-            d.2
-        };
-        if self.dig_step % 4.0 == 0.0 {
-            if let Some(t) = crate::sound::block_sound(state >> 4) {
-                let at = DVec3::new(pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5);
-                self.sound.play(&t.step_sound(), (t.volume() + 1.0) / 8.0, t.frequency() * 0.5, at);
-            }
-        }
-        self.dig_step += 1.0;
-        if total >= 1.0 {
-            self.digging = None;
-            self.send(serverbound::digging(2, pos, face));
-            self.destroy_block(pos, state);
-            self.dig_step = 0.0;
-            self.dig_delay = 5;
+        self.world.set_block(f.0, f.1, f.2, 0);
+        self.tiles.block_changed(f.0, f.1, f.2, 0);
+        if let Some(s) = crate::sound::effect_sound(1004, f, 0, &mut rand::thread_rng()) {
+            self.sound.play(&s.name, s.volume, s.pitch, s.pos);
         }
         true
     }
 
-    /// `PlayerControllerMP.getIsHittingBlock`: quebrando um bloco no modo sobrevivência.
-    fn is_hitting_block(&self) -> bool {
-        self.digging.is_some()
+    /// `Minecraft.runTick`, a parte dos cliques: o [`crate::controle::Controle`] com o jogo como mundo.
+    fn tick_cliques(&mut self) {
+        let tela = self.tela_aberta();
+        if tela {
+            // displayGuiScreen(tela) -> setIngameNotInFocus -> unPressAllKeys, venha a tela de onde vier.
+            self.controle.teclas.soltar_tudo();
+        }
+        let s = &self.menu.settings;
+        self.controle.teclas.definir(s.key("key.attack"), s.key("key.use"), s.key("key.pickItem"));
+        let usar = self.controle.teclas.usar;
+        if usar.fila() > 0 || (usar.is_key_down() && !tela) {
+            self.diag_click(if usar.fila() > 0 { "fila" } else { "segurado" }, usar.fila(), !tela && self.grabbed);
+        }
+        // A tela que o jogador abriu pelas teclas do runTick (inventário, chat, Esc) abre no meio do bloco de teclas:
+        // este tick ainda roda com as teclas soltas (solta o item em uso e desiste da quebra). As que vêm da rede, da
+        // morte ou do fim do tick (menu de módulos) já valem desde o começo.
+        let tela_no_inicio = tela && !std::mem::take(&mut self.tela_pelo_jogador);
+        let mut c = std::mem::take(&mut self.controle);
+        c.tick(self, tela_no_inicio);
+        self.controle = c;
     }
 
-    /// `Minecraft.clickMouse`: bater no ar (ou num bloco de ar) fora do criativo trava 10 ticks.
-    fn click_mouse(&mut self) {
-        if self.left_click_counter > 0 {
+    /// Um botão do mouse sem tela aberta (`Minecraft.runTick`): `KeyBinding.setKeyBindState(botão - 100, estado)` e,
+    /// no aperto, `onTick` (a fila que o `runTick` processa). Um aperto sem o foco do jogo chama o
+    /// `setIngameFocus`, que põe o `leftClickCounter` em 10000: esse clique não bate (o direito usa o item na hora).
+    /// `lw` é o código do LWJGL (-100 esquerdo, -99 direito, -98 meio, -97 e -96 os laterais).
+    /// Clique no próprio pet (só visual, nenhum pacote): vale com a mão vazia e a mira fora de qualquer entidade,
+    /// para nunca comer um golpe, um bloco ou um item no meio do jogo. A Caixa de Som abre a tela de música.
+    fn clique_no_pet(&mut self, esquerdo: bool) -> bool {
+        if !self.pet.clique || self.target_entity.is_some() || self.held().is_some() || self.player.spectator {
+            return false;
+        }
+        let olho = self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0);
+        if !self.pets.clique(olho, interact::look_vector(self.player.pitch, self.player.yaw), crate::pets::ALCANCE_DO_CLIQUE, esquerdo) {
+            return false;
+        }
+        if self.pets.id_vivo() == Some("caixa_de_som") {
+            self.abrir_musica();
+        }
+        true
+    }
+
+    /// Abre a tela de música da Caixa de Som. Ela ocupa o lugar de tela do menu do LzTweaks (`Screen::LzModules`):
+    /// com `musica` presente, é ela que desenha e recebe mouse e teclado.
+    fn abrir_musica(&mut self) {
+        if self.mush_fonts.is_none() {
+            self.mush_fonts = crate::mush::MushFonts::load();
+        }
+        if self.mush_fonts.is_none() || self.lz_menu.is_some() {
             return;
         }
-        self.swing();
-        let not_creative = self.hud.gamemode != 1;
-        if let Some((id, _)) = self.target_entity {
-            self.attack_entity(id);
-        } else if let Some(hit) = self.target.filter(|h| self.world.block(h.pos.0, h.pos.1, h.pos.2) != 0) {
-            self.click_block(hit.pos, hit.face);
-        } else if not_creative {
-            self.left_click_counter = 10;
+        self.musica = Some(Box::default());
+        self.spot.ritmo(crate::spot::Ritmo::Tela);
+        self.menu.show(crate::menu::Screen::LzModules);
+        self.set_grab(false);
+    }
+
+    fn fechar_musica(&mut self) {
+        self.musica = None;
+        self.menu.screen = crate::menu::Screen::None;
+        self.set_grab(true);
+    }
+
+    fn musica_sai(&mut self, sai: crate::spot_gui::Sai) {
+        use crate::spot_gui::Sai;
+        match sai {
+            Sai::Nada => {}
+            Sai::Fechar => self.fechar_musica(),
+            Sai::Pedir(p) => self.spot.pedir(p),
+            Sai::AbrirPlayer => {
+                if let Some(url) = crate::spot::player() {
+                    crate::desktop::open_url(&url);
+                }
+            }
         }
     }
 
-    /// `Minecraft.rightClickMouse`: nada enquanto bate num bloco (`getIsHittingBlock`).
-    fn right_click_mouse(&mut self) {
-        if !self.is_hitting_block() {
-            self.use_item();
+    fn draw_musica(&mut self, w: f32, h: f32, gui_scale: f32) {
+        let Some(mut tela) = self.musica.take() else { return };
+        if let (Some(f), Some(r)) = (&mut self.mush_fonts, &mut self.renderer) {
+            for font in [&mut f.bold, &mut f.font, &mut f.small] {
+                if let Some((x, y, pw, ph, rgba)) = font.build(gui_scale.round().max(1.0) as u32, r.ui_scale(), r.ui_generation()) {
+                    r.write_ui_physical(x, y, pw, ph, &rgba);
+                }
+            }
+            // A capa da faixa vai para uma vaga de ícone do atlas da interface quando muda.
+            let (rev, pixels) = self.spot.com_estado(|e| (e.capa_rev, e.capa.clone().filter(|_| self.spot_capa.map(|c| c.1) != Some(e.capa_rev))));
+            if let Some(px) = pixels.filter(|p| p.len() == (crate::spot::CAPA * crate::spot::CAPA * 4) as usize) {
+                let vaga = match self.spot_capa {
+                    Some((vaga, _)) => vaga,
+                    None => {
+                        let vaga = self.next_favicon;
+                        self.next_favicon -= 1;
+                        vaga
+                    }
+                };
+                let (x, y) = mc_render::items::icon_origin(vaga);
+                r.write_ui(x, y, crate::spot::CAPA, crate::spot::CAPA, &px);
+                self.spot_capa = Some((vaga, rev));
+            }
+        }
+        let mut sai = crate::spot_gui::Sai::Nada;
+        if let Some(fonts) = &self.mush_fonts {
+            let capa = self.spot_capa.map(|(vaga, _)| {
+                let (x, y) = mc_render::items::icon_origin(vaga);
+                (x as f32, y as f32, crate::spot::CAPA as f32)
+            });
+            let (ui, mouse, no_mundo) = (&mut self.ui, self.inv.mouse, self.spawned);
+            sai = self.spot.com_estado(|e| tela.draw(ui, fonts, w, h, gui_scale, mouse, e, capa, no_mundo));
+        }
+        self.musica = Some(tela);
+        self.musica_sai(sai);
+    }
+
+    fn botao_do_jogo(&mut self, lw: i32, pressed: bool) {
+        use crate::keybind::MOUSE_ESQUERDO;
+        if pressed && self.grabbed && self.spawned && (lw == MOUSE_ESQUERDO || lw == MOUSE_ESQUERDO + 1) && self.clique_no_pet(lw == MOUSE_ESQUERDO) {
+            return;
+        }
+        // Espectador: o botão do meio vai para o menu de espectador (sem o KeyBinding.onTick).
+        if self.hud.gamemode == 3 && lw == MOUSE_ESQUERDO + 2 {
+            self.controle.teclas.estado(lw, pressed);
+        } else {
+            self.controle.teclas.evento(lw, pressed);
+        }
+        self.diag_tecla(lw, pressed);
+        if pressed && !self.grabbed {
+            self.set_grab(true);
+            if self.grabbed {
+                self.captura.capturou_com(lw);
+            }
+        }
+        // Os outros botões valem para as teclas da hotbar ligadas a eles.
+        if pressed && self.spawned && lw != MOUSE_ESQUERDO && lw != MOUSE_ESQUERDO + 1 {
+            if let Some(n) = (1..=9).position(|i| self.menu.settings.key(&format!("key.hotbar.{i}")) == lw) {
+                if self.hud.gamemode != 3 {
+                    self.select_slot(n as u8);
+                }
+            }
         }
     }
 
-    /// `PlayerControllerMP.attackEntity`: o C02 e, fora do espectador, o lado do cliente de
-    /// `EntityPlayer.attackTargetEntityWithCurrentItem`.
-    fn attack_entity(&mut self, id: i32) {
+    /// `currentScreen != null`: menu, inventário/baú, chat (e a cama, que é um chat).
+    fn tela_aberta(&self) -> bool {
+        self.menu.screen != crate::menu::Screen::None || self.inv.is_open() || self.hud.chat_open
+    }
+
+    /// Diagnóstico do botão de ataque preso: cada aperto e soltura da tecla de ataque, com a captura e a quebra.
+    fn diag_tecla(&self, codigo: i32, apertou: bool) {
+        if codigo == 0 || codigo != self.controle.teclas.ataque.codigo {
+            return;
+        }
+        self.diag_cliques.log(format!(
+            "{} {} ataque-{} | capturado {} tela {} batendo {}",
+            self.caixa.tick(),
+            self.caixa.ms(),
+            if apertou { "apertou" } else { "soltou" },
+            self.grabbed as u8,
+            self.tela_aberta() as u8,
+            self.controle.batendo() as u8,
+        ));
+    }
+
+    /// Uma linha do diagnóstico do clique direito com o estado que decide o que o clique faz.
+    fn diag_click(&self, evento: &str, fila: u32, ativo: bool) {
+        let usando = self.player.is_using_item();
+        let c = &self.controle;
+        let mira = match (self.target_entity, self.target) {
+            (Some((id, _)), _) => format!("entidade {id}"),
+            (None, Some(h)) => format!("bloco {:?} face {} id {}", h.pos, h.face, self.world.block(h.pos.0, h.pos.1, h.pos.2) >> 4),
+            (None, None) => "nada".into(),
+        };
+        let item = self.held().map_or("mão vazia".to_string(), |h| format!("{}:{}x{}", h.id, h.damage, h.count));
+        self.diag_cliques.log(format!(
+            "{} {} {evento} | fila {fila} segurado {} usando {usando} ativo {ativo} batendo {} atraso {} pitch {:.1} mira {mira} item {item}",
+            self.caixa.tick(), self.caixa.ms(), c.teclas.usar.is_key_down() as u8, c.batendo() as u8, c.atraso_direito(),
+            self.player.pitch,
+        ));
+    }
+
+    /// Vigia da fireball (`crate::diag_cliques`): o C08 mandado com ela, o estado do jogador, o que o servidor sabe
+    /// dele (último C04/C05/C06) e as contas que o Spigot faz com esse clique: no C08 do ar, o raio só de blocos do
+    /// olho do servidor (se acerta bloco, não há RIGHT_CLICK_AIR e a fireball não sai); no C08 do bloco, o alcance
+    /// olho-canto (recusa > 36) e pés-centro (recusa >= 64) e os ticks desde o último S08 (checkMovement).
+    fn diag_fogo_c08(&self, p: &[u8]) {
+        let tick = self.caixa.tick();
+        let pl = &self.player;
+        let no_bloco = p.get(9).is_some_and(|&f| f != 255);
+        let contagem = p.get(12).copied().unwrap_or(0);
+        let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
+        let (srv_pos, srv_rot) = self.diag_cliques.servidor();
+        let olho_srv = srv_pos.map(|s| s + DVec3::new(0.0, pl.eye_height(), 0.0));
+        let mira = match (self.target_entity, self.target) {
+            (Some((id, _)), _) => {
+                let e = self.entities.list.get(&id);
+                let tipo = match e.map(|e| &e.kind) {
+                    Some(crate::entities::Kind::Object { kind, .. }) => format!("objeto {kind}"),
+                    Some(crate::entities::Kind::Mob(m)) => format!("mob {m}"),
+                    Some(crate::entities::Kind::Player { .. }) => "jogador".into(),
+                    None => "?".into(),
+                };
+                let dist = e.map_or(-1.0, |e| e.pos.distance(self.eye()));
+                let idade = self.diag_cliques.idade_bola(id, tick).map_or("-".to_string(), |i| i.to_string());
+                format!("entidade {id} {tipo} dist {dist:.2} idade {idade}")
+            }
+            (None, Some(h)) => format!("bloco {:?} face {} id {}", h.pos, h.face, self.world.block(h.pos.0, h.pos.1, h.pos.2) >> 4),
+            (None, None) => "nada".into(),
+        };
+        let contas = match (olho_srv, srv_pos, srv_rot) {
+            (Some(o), Some(s), _) if no_bloco => {
+                // BlockPos.fromLong: x 26 bits, y 12, z 26.
+                let v = i64::from_be_bytes(p[1..9].try_into().unwrap_or([0; 8]));
+                let (bx, by, bz) = ((v >> 38) as f64, ((v << 26) >> 52) as f64, ((v << 38) >> 38) as f64);
+                let canto = (o.x - bx).powi(2) + (o.y - by).powi(2) + (o.z - bz).powi(2);
+                let centro = s.distance_squared(DVec3::new(bx + 0.5, by + 0.5, bz + 0.5));
+                format!("olho-canto2 {canto:.2} pes-centro2 {centro:.2}")
+            }
+            (Some(o), _, Some((yaw, pitch))) => match interact::tracar(&self.world, &self.table, o, o + interact::look_vector(pitch, yaw) * 4.5).acerto {
+                Some(h) => format!("raio-servidor bloco {:?} face {}", h.pos, h.face),
+                None => "raio-servidor ar".into(),
+            },
+            _ => "servidor sem posição".into(),
+        };
+        let srv = match (srv_pos, srv_rot) {
+            (Some(s), Some((yaw, pitch))) => format!("{:.4} {:.4} {:.4} yaw {yaw:.2} pitch {pitch:.2}", s.x, s.y, s.z),
+            _ => "?".into(),
+        };
+        let s08 = self.diag_cliques.desde_s08(tick).map_or("-".to_string(), |t| t.to_string());
+        self.diag_cliques.fogo_c08(
+            tick,
+            contagem,
+            format!(
+                "{tick} {} fogo-c08 | {} n {contagem} hex {hex} | pos {:.4} {:.4} {:.4} olho {:.4} yaw {:.2} pitch {:.2} corre {} agacha {} chao {} | servidor {srv} | s08 ha {s08} | mira {mira} | {contas}",
+                self.caixa.ms(),
+                if no_bloco { "bloco" } else { "ar" },
+                pl.pos.x,
+                pl.pos.y,
+                pl.pos.z,
+                pl.pos.y + pl.eye_height(),
+                pl.yaw,
+                pl.pitch,
+                pl.sprinting as u8,
+                pl.sneaking as u8,
+                pl.on_ground as u8,
+            ),
+        );
+    }
+
+    /// `EntityPlayer.onUpdate`: o item em uso tem que continuar sendo o da mão; senão `clearItemInUse` (sem pacote).
+    fn clear_changed_item_use(&mut self) {
+        if !self.player.is_using_item() {
+            return;
+        }
+        let now = (self.hud.selected, self.held().map(|h| (h.id, h.damage)));
+        if self.use_slot.map(|(s, id, d)| (s, Some((id, d)))) != Some(now) {
+            self.player.item_use = None;
+            self.use_slot = None;
+        }
+    }
+
+    /// `EntityPlayer.attackTargetEntityWithCurrentItem` no cliente (o `PlayerControllerMP.attackEntity` do
+    /// [`crate::controle`] já mandou o C02 e só chama fora do espectador): o freio de 0,6 da corrida e as partículas.
+    fn attack_target_entity_with_current_item(&mut self, id: i32) {
         use crate::entities::Kind;
-        self.sync_current_play_item();
-        self.send(serverbound::use_entity(id, 1, None));
-        if self.hud.gamemode == 3 {
-            return;
+        if self.buraco.ligado {
+            self.buraco_fx.golpes.golpe(id, self.hud.ticks);
+        }
+        self.caixa.registrar(crate::caixa_preta::Registro::Ataque { tick: self.caixa.tick(), alvo: id, corria: self.player.sprinting });
+        self.abate_fx.golpe(id, self.hud.ticks);
+        // Features.attack (AttackEntityEvent): alcance do olho até o ponto mirado e o alvo do combo.
+        if let Some(e) = self.entities.list.get(&id) {
+            let eye = self.player.pos + DVec3::new(0.0, self.player.eye_height(), 0.0);
+            let reach = self.target_entity.filter(|t| t.0 == id).map(|(_, at)| (e.pos + at - eye).length());
+            self.lz_feat.attack(id, e.hurt_time, reach);
+        }
+        // Features.attack (Partículas de golpe): crits - 1 emissores de CRIT e o de CRIT_MAGIC no alvo.
+        if let Some((crits, sharp)) = self.lz.particles.filter(|_| self.entities.list.contains_key(&id)) {
+            self.particles.setting = self.menu.settings.particles;
+            for _ in 1..crits {
+                penv!(self, env, { self.particles.emit_at_entity(&env, id, 9) });
+            }
+            if sharp {
+                penv!(self, env, { self.particles.emit_at_entity(&env, id, 10) });
+            }
         }
         let Some(e) = self.entities.list.get(&id) else { return };
         let held = self.held();
@@ -2615,7 +3797,7 @@ impl Game {
         // getKnockbackModifier + 1 correndo.
         let i = level(19) + self.player.sprinting as i32;
         // `if (f > 0.0F || f1 > 0.0F)`: com o dano de ataque zerado pelo servidor (S20) e sem encantamento de dano, o
-        // Java pula o golpe inteiro no cliente: não freia 0,6, não desliga a corrida e não solta partículas.
+        // Java pula o golpe inteiro no cliente: não freia 0,6, não desliga a corrida, sem partículas nem desgaste.
         if !golpe_tem_efeito(self.player.attack_damage, f1) {
             return;
         }
@@ -2630,13 +3812,13 @@ impl Game {
             Kind::Object { kind, .. } => matches!(kind, BOAT | MINECART | CRYSTAL | LARGE_FIREBALL | ITEM_FRAME | LEASH_KNOT | PAINTING),
             Kind::Mob(_) => false,
         };
+        // hitEntity só no EntityLivingBase: dos que devolvem true no cliente, só o outro jogador.
+        let living_hit = matches!(e.kind, Kind::Player { .. });
         if !hit {
             return;
         }
         if i > 0 {
-            self.player.vel.x *= 0.6;
-            self.player.vel.z *= 0.6;
-            self.player.set_sprinting(false);
+            self.player.freio_do_golpe();
         }
         // onCriticalHit / onEnchantmentCritical: as partículas no alvo, como o S0B 4 e 5.
         self.particles.setting = self.menu.settings.particles;
@@ -2646,43 +3828,78 @@ impl Game {
         if f1 > 0.0 {
             penv!(self, env, { self.particles.emit_at_entity(&env, id, 10) });
         }
+        if living_hit {
+            if let Some(h) = held {
+                self.wear_held(hit_wear(h.id));
+            }
+        }
+    }
+
+    /// `ItemStack.damageItem` na pilha da mão. É o objeto do Java (vale também para o `itemToRender`), então o S2F
+    /// que o servidor manda depois com o mesmo dano não re-equipa. Não gasta no criativo nem com `Unbreakable`;
+    /// cada ponto pode ser salvo pelo `Unbreaking` (`rand.nextInt(nível + 1) > 0`, sorteio do cliente como o
+    /// `getRNG` do jogador); passando do máximo, a pilha acaba (`destroyCurrentEquippedItem`).
+    fn wear_held(&mut self, amount: i32) {
+        use rand::Rng;
+        if amount <= 0 || self.hud.gamemode == 1 {
+            return;
+        }
+        let slot = 36 + self.hud.selected as usize;
+        let Some(Some(s)) = self.inv.player.get_mut(slot) else { return };
+        let max = crate::containers::max_damage(s.id);
+        let unbreakable = s.nbt.as_ref().and_then(|n| n.get("Unbreakable")).and_then(mc_protocol::nbt::Nbt::number).is_some_and(|v| v != 0);
+        if max <= 0 || unbreakable {
+            return;
+        }
+        let level = s.enchantment_level(UNBREAKING);
+        let mut rng = rand::thread_rng();
+        let saved = (0..amount).filter(|_| level > 0 && rng.gen_range(0..=level) > 0).count() as i32;
+        let amount = amount - saved;
+        if amount <= 0 {
+            return;
+        }
+        let damage = s.damage as i32 + amount;
+        if damage > max {
+            self.inv.player[slot] = None;
+        } else {
+            s.damage = damage as i16;
+        }
+        let held = self.held();
+        self.first_person.local_change(held.as_ref(), self.hud.selected);
     }
 
     /// `PlayerControllerMP.onPlayerDestroyBlock`: o bloco some no cliente na hora, com as partículas e o som
     /// do `playAuxSFX(2001)` (o servidor manda o 2001 para os outros, não para quem quebrou).
     fn destroy_block(&mut self, pos: (i32, i32, i32), state: u16) {
-        // Criativo com espada não quebra.
-        if self.hud.gamemode == 1 && self.held().is_some_and(|h| matches!(h.id, 267 | 268 | 272 | 276 | 283)) {
-            return;
-        }
-        if state == 0 {
-            return;
-        }
         self.particles.setting = self.menu.settings.particles;
         penv!(self, env, { self.particles.block_destroy(&env, pos, state) });
         if let Some(t) = crate::sound::block_sound(state >> 4) {
             let at = DVec3::new(pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5);
             self.sound.play(&t.break_sound(), (t.volume() + 1.0) / 2.0, t.frequency() * 0.8, at);
         }
+        self.bloco_perto(pos, 0, true);
         self.world.set_block(pos.0, pos.1, pos.2, 0);
         self.tiles.block_changed(pos.0, pos.1, pos.2, 0);
-        self.current_block.1 = -1;
+        // ItemStack.onBlockDestroyed fora do criativo (o wear_held já ignora o criativo).
+        if let Some(h) = self.held() {
+            self.wear_held(block_wear(h.id, state >> 4));
+        }
     }
 
     /// `ItemBlock.canPlaceBlockOnSide` + o destino do `onItemUse`, só para os blocos do caminho genérico
-    /// (`getMetadata` + `getStateFromMeta`, sem `onBlockPlaced` próprio): `None` = bloco sem previsão (o servidor
-    /// decide), `Some(None)` = não cabe, `Some(Some((pos, estado)))` = cabe ali.
+    /// (`getMetadata` + `getStateFromMeta`, sem `onBlockPlaced` próprio): `Ok(None)` = bloco sem previsão (o
+    /// servidor decide), `Err(())` = não cabe, `Ok(Some((pos, estado)))` = cabe ali.
     #[allow(clippy::type_complexity)]
-    fn item_block_target(&self, hit: interact::Hit, held: &mc_protocol::nbt::Slot) -> Option<Option<((i32, i32, i32), u16)>> {
+    fn item_block_target(&self, hit: interact::Hit, held: &mc_protocol::nbt::Slot) -> Result<Option<((i32, i32, i32), u16)>, ()> {
         if held.count == 0 || !(1..256).contains(&held.id) {
-            return None;
+            return Ok(None);
         }
         let id = held.id as u16;
-        let meta = place_meta(id, held.damage as u16 & 15, hit.face)?;
+        let Some(meta) = place_meta(id, held.damage as u16 & 15, hit.face) else { return Ok(None) };
         // Block.isReplaceable do bloco clicado; senão vai para o lado da face.
         let clicked = self.world.block(hit.pos.0, hit.pos.1, hit.pos.2);
         if clicked >> 4 == 175 {
-            return None;
+            return Ok(None);
         }
         let pos = if replaceable_clicked(clicked) {
             hit.pos
@@ -2691,17 +3908,17 @@ impl Game {
             (hit.pos.0 + d.0, hit.pos.1 + d.1, hit.pos.2 + d.2)
         };
         // World.setBlockState fora de 0..256 falha; o servidor também recusa.
-        if !(0..255).contains(&pos.1) {
-            return Some(None);
+        if !(0..256).contains(&pos.1) {
+            return Err(());
         }
         // World.canBlockBePlaced: material substituível e nenhuma entidade (preventEntitySpawning) na caixa.
         if !replaceable_material(self.world.block(pos.0, pos.1, pos.2) >> 4) {
-            return Some(None);
+            return Err(());
         }
         let (lo, hi) = (DVec3::new(pos.0 as f64, pos.1 as f64, pos.2 as f64), DVec3::new(pos.0 as f64 + 1.0, pos.1 as f64 + 1.0, pos.2 as f64 + 1.0));
         let hits = |min: DVec3, max: DVec3| max.x > lo.x && min.x < hi.x && max.y > lo.y && min.y < hi.y && max.z > lo.z && min.z < hi.z;
         if hits(self.player.bb.min, self.player.bb.max) {
-            return Some(None);
+            return Err(());
         }
         for (eid, e) in &self.entities.list {
             if Some(*eid) == self.entities.own_id || e.dead || !prevents_spawning(&e.kind) {
@@ -2710,134 +3927,170 @@ impl Game {
             let (w, h) = e.size();
             let half = w as f64 / 2.0;
             if hits(e.pos - DVec3::new(half, 0.0, half), e.pos + DVec3::new(half, h as f64, half)) {
-                return Some(None);
+                return Err(());
             }
         }
-        Some(Some((pos, id << 4 | meta)))
+        Ok(Some((pos, id << 4 | meta)))
+    }
+
+    /// Troca um bloco do mundo do cliente (previsão local, S22/S23 ou explosão). As seções que mudaram ficam
+    /// marcadas para a malha ser refeita no mesmo quadro quando estão perto do jogador (`schedule_meshes`).
+    /// Caixa-preta: os estados de 3 x 4 x 3 blocos em volta de `pos` (um abaixo dos pés até um acima da cabeça).
+    fn blocos_em_volta(&self, pos: DVec3) -> crate::caixa_preta::Registro {
+        let canto = [crate::mth::floor(pos.x) - 1, crate::mth::floor(pos.y) - 1, crate::mth::floor(pos.z) - 1];
+        let mut estados = [0u16; crate::caixa_preta::VOLTA];
+        let mut i = 0;
+        for dx in 0..3 {
+            for dy in 0..4 {
+                for dz in 0..3 {
+                    estados[i] = self.world.block(canto[0] + dx, canto[1] + dy, canto[2] + dz);
+                    i += 1;
+                }
+            }
+        }
+        crate::caixa_preta::Registro::Blocos { tick: self.caixa.tick(), canto, estados }
+    }
+
+    /// Caixa-preta: um bloco que muda a até [`BLOCO_PERTO`] blocos do jogador (previsto pelo cliente ou do servidor).
+    fn bloco_perto(&self, pos: (i32, i32, i32), estado: u16, previsto: bool) {
+        let c = DVec3::new(pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5);
+        if self.spawned && c.distance_squared(self.player.pos) <= BLOCO_PERTO * BLOCO_PERTO {
+            self.caixa.registrar(crate::caixa_preta::Registro::Bloco { tick: self.caixa.tick(), pos: [pos.0, pos.1, pos.2], estado, previsto });
+        }
+    }
+
+    fn set_client_block(&mut self, x: i32, y: i32, z: i32, state: u16) {
+        if self.world.block(x, y, z) == state || !self.world.is_loaded(x, z) || !(0..256).contains(&y) {
+            return;
+        }
+        self.world.set_block(x, y, z, state);
+        self.tiles.block_changed(x, y, z, state);
+        self.far.column_changed(x >> 4, z >> 4);
+        // As mesmas seções que o `World::set_block` sujou: a do bloco e as vizinhas que encostam nele (faces,
+        // luz suave e cantos das texturas conectadas).
+        for sx in (x - 1) >> 4..=(x + 1) >> 4 {
+            for sy in ((y - 1) >> 4).max(0)..=((y + 1) >> 4).min(15) {
+                for sz in (z - 1) >> 4..=(z + 1) >> 4 {
+                    self.edited_sections.insert((sx, sy, sz));
+                }
+            }
+        }
     }
 
     /// O resto do `ItemBlock.onItemUse` no mundo do cliente: o bloco aparece na hora, o som de colocar toca e a
-    /// pilha diminui (fora do criativo); o servidor confirma ou desfaz depois.
+    /// pilha diminui (fora do criativo); o servidor confirma ou desfaz depois (S23 das duas posições do C08).
     fn apply_place(&mut self, pos: (i32, i32, i32), state: u16) {
-        self.world.set_block(pos.0, pos.1, pos.2, state);
-        self.tiles.block_changed(pos.0, pos.1, pos.2, state);
+        self.bloco_perto(pos, state, true);
+        self.set_client_block(pos.0, pos.1, pos.2, state);
         if let Some(t) = crate::sound::block_sound(state >> 4) {
             let at = DVec3::new(pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5);
             self.sound.play(&t.place_sound(), (t.volume() + 1.0) / 2.0, t.frequency() * 0.8, at);
         }
         if self.hud.gamemode != 1 {
-            let slot = 36 + self.hud.selected as usize;
-            if let Some(Some(s)) = self.inv.player.get_mut(slot) {
-                s.count = s.count.saturating_sub(1);
-                if s.count == 0 {
-                    self.inv.player[slot] = None;
-                }
-            }
+            self.take_one_held();
         }
     }
 
-    /// `EntityRenderer.getMouseOver`: o bloco pelo raio e, por cima dele, a entidade colidível mais perto.
-    /// Roda no começo do tick, a cada quadro e no clique, sempre com a direção atual do olhar.
+    /// `EntityRenderer.getMouseOver` linha a linha, com o olhar atual (o MouseDelayFix): o bloco pelo
+    /// `rayTraceBlocks` (que devolve o MISS do último bloco vazio) e, por cima, a entidade colidível mais perto. A
+    /// distância do bloco (ou do MISS) é o teto do alcance das entidades, como no Java.
     fn refresh_target(&mut self) {
         let creative = self.hud.gamemode == 1;
+        // getBlockReachDistance.
         let reach = if creative { 5.0 } else { 4.5 };
-        let (eye, dir) = (self.eye(), self.look());
-        self.target = if self.hud.gamemode == 3 { None } else { interact::raycast(&self.world, &self.table, eye, dir, reach) };
-        // extendedReach (criativo): 6 blocos; senão o alcance do bloco, e entidade a mais de 3 vira erro.
+        let eye = self.eye();
+        let look = interact::look_vector(self.player.pitch, self.player.yaw);
+        let traco = interact::tracar(&self.world, &self.table, eye, eye + look * reach);
+        self.target = traco.acerto;
+        // extendedReach (criativo): 6 blocos; senão o alcance do bloco, e entidade a mais de 3 vira MISS.
         let d0 = if creative { 6.0 } else { reach };
         let far_miss = !creative && d0 > 3.0;
-        let d1 = self.target.map_or(d0, |h| (h.point - eye).length());
-        let mut pointed: Option<(i32, DVec3, DVec3)> = None; // id, ponto relativo à entidade, ponto no mundo
+        let sem_mira = traco.acerto.is_none() && traco.vazio.is_none();
+        let d1 = traco.acerto.map(|h| h.point).or(traco.vazio).map_or(d0, |p| p.distance(eye));
+        let fim = eye + look * d0;
+        let mut pointed: Option<(i32, DVec3)> = None; // id e ponto atingido no mundo
         let mut d2 = d1;
         for (id, e) in &self.entities.list {
             if Some(*id) == self.entities.own_id || !e.can_be_collided(&self.entities.players) {
                 continue;
             }
-            // getCollisionBorderSize: 0,1 para todos os lados.
+            // getEntityBoundingBox().expand(getCollisionBorderSize()).
+            let borda = e.collision_border();
             let (w, h) = e.size();
-            let half = w as f64 / 2.0 + 0.1;
-            let min = e.pos - DVec3::new(half, 0.1, half);
-            let max = e.pos + DVec3::new(half, h as f64 + 0.1, half);
-            let inside = eye.cmpge(min).all() && eye.cmple(max).all();
-            if inside {
+            let half = (w / 2.0) as f64;
+            let min = e.pos - DVec3::new(half + borda, borda, half + borda);
+            let max = e.pos + DVec3::new(half + borda, h as f64 + borda, half + borda);
+            let hit = interact::interceptar(eye, fim, min, max);
+            if interact::dentro(eye, min, max) {
                 if d2 >= 0.0 {
-                    pointed = Some((*id, eye - e.pos, eye));
+                    pointed = Some((*id, hit.map_or(eye, |(p, _)| p)));
                     d2 = 0.0;
                 }
-            } else if let Some((d3, _)) = interact::ray_box(eye, dir, min, max).filter(|(t, _)| *t <= d0) {
+            } else if let Some((p, _)) = hit {
+                let d3 = eye.distance(p);
                 if d3 < d2 || d2 == 0.0 {
-                    let hit = eye + dir * d3;
-                    let at = hit - e.pos;
                     // Montaria do próprio jogador (canRiderInteract falso): só quando nada mais foi pego.
                     if self.player.riding == Some(*id) {
                         if d2 == 0.0 {
-                            pointed = Some((*id, at, hit));
+                            pointed = Some((*id, p));
                         }
                     } else {
-                        pointed = Some((*id, at, hit));
+                        pointed = Some((*id, p));
                         d2 = d3;
                     }
                 }
             }
         }
         self.target_entity = None;
-        if let Some((id, at, hit)) = pointed {
-            if far_miss && (hit - eye).length() > 3.0 {
+        if let Some((id, p)) = pointed {
+            if far_miss && eye.distance(p) > 3.0 {
                 // MovingObjectType.MISS: nem a entidade nem o bloco atrás.
                 self.target = None;
-            } else if d2 < d1 || self.target.is_none() {
+            } else if d2 < d1 || sem_mira {
+                let at = self.entities.list.get(&id).map_or(DVec3::ZERO, |e| p - e.pos);
                 self.target_entity = Some((id, at));
                 self.target = None;
             }
         }
     }
 
-    /// `Minecraft.rightClickMouse` (quem chama confere o `getIsHittingBlock`).
-    fn use_item(&mut self) {
-        self.right_delay = 4;
-        let held = self.held();
-        if self.stats.is_some() {
-            println!("[debug] usar item {:?} mirando {:?} entidade {:?}", held.as_ref().map(|h| h.id), self.target.map(|t| t.pos), self.target_entity.map(|t| t.0));
+    /// `PlayerControllerMP.sendUseItem` (o espectador e o sync ficam no `Controle`): C08 sem posição e o
+    /// `useItemRightClick`. Devolve true quando o uso mudou a pilha no cliente (o `rightClickMouse` chama então
+    /// o `resetEquippedProgress2`).
+    fn send_use_item(&mut self, held: &mc_protocol::nbt::Slot) -> bool {
+        self.send(serverbound::block_placement(None, 255, Some(held), [0; 3]));
+        self.diag_cliques.log(format!("{} {} C08-ar | item {}", self.caixa.tick(), self.caixa.ms(), held.id));
+        let thrown = throw_consumes_one(held.id, held.damage, self.hud.gamemode == 1);
+        if thrown {
+            self.take_one_held();
         }
-        let mut flag = true;
-        if let Some((id, at)) = self.target_entity {
-            if self.right_click_entity(id, at, held.as_ref()) {
-                flag = false;
-            }
-        } else if let Some(hit) = self.target {
-            if self.world.block(hit.pos.0, hit.pos.1, hit.pos.2) != 0 {
-                if self.on_player_right_click(hit, held.as_ref()) {
-                    flag = false;
-                    self.swing();
-                }
-                if held.is_none() {
-                    return;
-                }
-            }
+        // ItemFishingRod.onItemRightClick: lançar e recolher balançam o braço (`swingItem`, com o C0A) depois do C08;
+        // o anzol nasce e some só pelo servidor.
+        if held.id == crate::entities::FISHING_ROD {
+            self.swing();
         }
-        // Nem a entidade nem o bloco "pegaram" o clique: usa o item no ar (espada, comida, arco, balde...).
-        if flag {
-            if let Some(h) = &held {
-                self.send_use_item(h);
-            }
-        }
+        self.start_item_use(held);
+        thrown
     }
 
-    /// `PlayerControllerMP.sendUseItem`: C08 sem posição e o `useItemRightClick`.
-    fn send_use_item(&mut self, held: &mc_protocol::nbt::Slot) {
-        if self.hud.gamemode == 3 {
-            return;
+    /// `--stackSize` na pilha da mão (o slot vira vazio no zero), como o objeto do Java: vale também para o
+    /// `itemToRender` (`FirstPerson::local_change`).
+    fn take_one_held(&mut self) {
+        let slot = 36 + self.hud.selected as usize;
+        if let Some(Some(s)) = self.inv.player.get_mut(slot) {
+            s.count = s.count.saturating_sub(1);
+            if s.count == 0 {
+                self.inv.player[slot] = None;
+            }
         }
-        self.sync_current_play_item();
-        self.send(serverbound::block_placement(None, 255, Some(held), [0; 3]));
-        self.start_item_use(held);
+        let held = self.held();
+        self.first_person.local_change(held.as_ref(), self.hud.selected);
     }
 
     /// `isPlayerRightClickingOnEntity` + `interactWithEntitySendPacket`: true se a entidade ficou com o clique.
-    fn right_click_entity(&mut self, id: i32, at: DVec3, held: Option<&mc_protocol::nbt::Slot>) -> bool {
+    fn right_click_entity(&mut self, id: i32, at: DVec3, held: Option<&mc_protocol::nbt::Slot>, sneaking: bool) -> bool {
         use crate::entities::Kind;
         use crate::naovivas::{BOAT, ITEM_FRAME, LEASH_KNOT, MINECART};
-        self.sync_current_play_item();
         self.send(serverbound::use_entity(id, 2, Some([at.x as f32, at.y as f32, at.z as f32])));
         let spectator = self.hud.gamemode == 3;
         let Some(e) = self.entities.list.get(&id) else { return false };
@@ -2846,7 +4099,6 @@ impl Game {
             return true;
         }
         // EntityPlayer.interactWith: interactFirst da entidade ou interactWithEntity do item (só os comuns).
-        let sneaking = self.player.sneaking;
         let held_id = held.map_or(0, |h| h.id);
         let first = match e.kind {
             // EntityVillager: vivo, adulto, sem troca em andamento, sem agachar e sem ovo na mão.
@@ -2866,33 +4118,30 @@ impl Game {
                 351 => matches!(e.kind, Kind::Mob(91)),
                 _ => false,
             };
-        self.sync_current_play_item();
         self.send(serverbound::use_entity(id, 0, None));
         !spectator && (first || item)
     }
 
     /// `PlayerControllerMP.onPlayerRightClick`: o bloco reage ou o item é usado nele (C08 com posição).
-    fn on_player_right_click(&mut self, hit: interact::Hit, held: Option<&mc_protocol::nbt::Slot>) -> bool {
-        self.sync_current_play_item();
+    fn on_player_right_click(&mut self, hit: interact::Hit, held: Option<&mc_protocol::nbt::Slot>, sneaking: bool) -> bool {
         // Fora da borda do mundo não usa o bloco nem coloca.
         if !self.border.contains(hit.pos.0, hit.pos.2) {
             return false;
         }
         let block = self.world.block(hit.pos.0, hit.pos.1, hit.pos.2) >> 4;
         let mut flag = false;
-        let mut place = None;
+        let mut prediction = None;
         if self.hud.gamemode != 3 {
-            if !self.player.sneaking || held.is_none() {
+            if !sneaking || held.is_none() {
                 flag = interactive_block(block);
             }
             if !flag {
                 if let Some(h) = held.filter(|h| (1..256).contains(&h.id)) {
-                    match self.item_block_target(hit, h) {
-                        // canPlaceBlockOnSide falso: sem C08 posicionado (o rightClickMouse manda o do ar).
-                        Some(None) => return false,
-                        Some(Some(t)) => place = Some(t),
-                        None => {}
-                    }
+                    let Ok(candidate) = self.item_block_target(hit, h) else {
+                        self.diag_cliques.log(format!("{} {} sem-C08-bloco | não cabe na face (canPlaceBlockOnSide)", self.caixa.tick(), self.caixa.ms()));
+                        return false;
+                    };
+                    prediction = candidate;
                 }
             }
         }
@@ -2900,30 +4149,38 @@ impl Game {
         let rel = hit.point - DVec3::new(hit.pos.0 as f64, hit.pos.1 as f64, hit.pos.2 as f64);
         let cursor = [rel.x, rel.y, rel.z].map(|v| ((v as f32 * 16.0) as i32).clamp(0, 16) as u8);
         self.send(serverbound::block_placement(Some(hit.pos), hit.face, held, cursor));
+        self.diag_cliques.log(format!("{} {} C08-bloco | {:?} face {} cursor {cursor:?} interativo {flag}", self.caixa.tick(), self.caixa.ms(), hit.pos, hit.face));
         if !flag && self.hud.gamemode != 3 {
             let Some(h) = held else { return false };
             flag = if h.id < 256 {
-                // ItemBlock.onItemUse: canPlayerEdit (aventura: CanPlaceOn com o bloco de apoio); colocou (previsto
-                // aqui) ou é um bloco sem previsão, que o servidor decide.
+                // ItemBlock.onItemUse no cliente, online também: o bloco entra no mundo na hora e vira apoio do pé
+                // e da mira do próximo clique, como no Java. Esperar o S23 (um ping) fazia o jogador afundar na
+                // beira e subir depois (o "scaffold") e o fast place mirar a mesma face até a confirmação.
+                // canPlayerEdit (aventura: CanPlaceOn com o bloco de apoio); colocou (previsto aqui) ou é um bloco
+                // sem previsão, que o servidor decide.
                 const STEP: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
                 let editable = |g: &Self, pos: (i32, i32, i32)| {
                     let d = STEP[hit.face as usize % 6];
                     let under = g.world.block(pos.0 - d.0, pos.1 - d.1, pos.2 - d.2) >> 4;
                     g.hud.gamemode != 2 || crate::containers::tag_allows(h, "CanPlaceOn", under)
                 };
-                match place {
+                match prediction {
                     Some((pos, state)) if editable(self, pos) => {
                         self.apply_place(pos, state);
                         true
                     }
-                    Some(_) => false,
+                    Some(_) => {
+                        self.diag_cliques.log(format!("{} {} bloco-nao-cabe | previsão recusada (canPlayerEdit)", self.caixa.tick(), self.caixa.ms()));
+                        false
+                    }
                     None => true,
                 }
             } else {
                 item_uses_on_block(h.id, block, hit.face)
             };
         }
-        flag
+        // `if (flag || currentGameType == SPECTATOR) return true`: o espectador fica com o clique (e balança).
+        flag || self.hud.gamemode == 3
     }
 
     /// Garante o ícone de (id, dano) no atlas da GUI.
@@ -2983,7 +4240,7 @@ impl Game {
         let (n, kind) = v.split_once(':').map_or((v, None), |(a, b)| (a, Some(b)));
         let n: u128 = n.parse().unwrap_or(1);
         let sb = &mut self.hud.scoreboard;
-        sb.teams.insert("a_vip".into(), crate::hud::Team { prefix: "§6[VIP] ".into(), suffix: String::new(), visibility: 0, color: None });
+        sb.teams.insert("a_vip".into(), crate::hud::Team { prefix: "§6[VIP] ".into(), suffix: String::new(), visibility: 0, color: None, see_friendly_invisibles: false });
         for i in 0..n {
             let name = if i == 0 { self.name.clone() } else { format!("Jogador{i}") };
             if i % 3 == 1 {
@@ -2997,7 +4254,10 @@ impl Game {
                     sb.hearts.insert("lista".into());
                 }
             }
-            self.entities.players.insert(Uuid(i * 0x1_0000_0001 + 1), PlayerInfo { name, display_name: None, ping, gamemode, skin: None, properties: Vec::new() });
+            // O próprio jogador fica com a UUID 1 (a do `MINE_RS_TEST_PERFIL`); os de mentira com a forma de conta
+            // original (versão 4): a busca do Mush oferece "Buscar pela UUID da partida".
+            let uuid = if i == 0 { 1 } else { TAB_TESTE_V4 | (i * 0x1_0000_0001 + 1) };
+            self.entities.players.insert(Uuid(uuid), PlayerInfo { name, display_name: None, ping, gamemode, skin: None, properties: Vec::new() });
         }
         if kind.is_some() {
             sb.objectives.insert("lista".into(), "Lista".into());
@@ -3005,7 +4265,8 @@ impl Game {
         }
         self.hud.tab_header = "§bMundo de teste\n§7lista do tab".into();
         self.hud.tab_footer = "§erodapé".into();
-        self.hud.show_tab = true;
+        // Com o MINE_RS_TEST_MUSH o assunto do print é o Mush Overlay: a tab aberta ficaria por cima dele.
+        self.hud.show_tab = std::env::var_os("MINE_RS_TEST_MUSH").is_none();
     }
 
     /// O próprio jogador como o `RenderPlayer` desenha: no mundo (terceira pessoa) ou numa tela (`gui`),
@@ -3030,12 +4291,16 @@ impl Game {
         };
         // Inventário do jogador: 5 capacete, 6 peito, 7 calça, 8 botas.
         let slot = |i: usize| self.inv.player.get(i).and_then(Option::as_ref);
-        let held = worn(self.inv.hotbar(self.hud.selected)).map(|w| crate::entities::Worn { model: crate::first_person::entity_override(w.id, fishing, use_ticks), ..w });
+        let held = worn(self.inv.hotbar(self.hud.selected)).map(|w| w.in_hand(fishing, use_ticks));
         let armor = [worn(slot(8)), worn(slot(7)), worn(slot(6)), worn(slot(5))];
         let parts = self.menu.settings.model_parts;
         // LayerCape: a parte CAPE das opções e o jogador visível.
         let cape = if parts & 1 != 0 && self.hud.track.flags & 0x20 == 0 { self.entities.local_cape(&self.name, session_uuid.as_deref()) } else { None };
-        self.entities.draw_local(&self.player, partial, gui, skin, parts, held, armor, light, self.hud.ticks as u32, cape, &mut self.items, &self.table, r, &mut self.jar)
+        // Na tela (renderEntityWithPosYaw) o tempo parcial é 1, também para a descida do agachar 1.7.
+        let drop = self.camera.sneak_drop(&self.player, if gui.is_some() { 1.0 } else { partial });
+        let p = &self.player;
+        let bed_turn = p.sleep.lying(p.health > 0.0).then(|| p.sleep.orientation(&self.world));
+        self.entities.draw_local(p, partial, gui, skin, parts, held, armor, light, self.hud.ticks as u32, cape, &mut self.items, &self.table, r, &mut self.jar, drop, bed_turn)
     }
 
     /// Atende o pedido de modelo 3D da GUI (`UiBatch::gui3d`) com a projeção da tela
@@ -3147,6 +4412,23 @@ impl Game {
         beams.into_iter().map(|geo| DrawItem { tex: Tex::Custom(tex), geo, translucent: false }).collect()
     }
 
+    /// Um tick do servidor de mentira do `MINE_RS_TEST_ANZOL`: os pacotes entram como os da rede.
+    fn tick_test_hook(&mut self) {
+        let now = self.hud.ticks;
+        let Some(hook) = self.test.as_ref().and_then(|t| t.anzol.as_ref()) else { return };
+        let angler = if Some(hook.angler) == self.entities.own_id {
+            Some((self.player.pos, self.player.eye_height(), self.player.yaw, self.player.pitch))
+        } else {
+            self.entities.list.get(&hook.angler).map(|a| (a.pos, a.eye_height() as f64, a.yaw, a.pitch))
+        };
+        let target = hook.caught_by.and_then(|id| self.entities.list.get(&id)).map(|e| e.pos);
+        let Some(angler) = angler else { return };
+        let Some(hook) = self.test.as_mut().and_then(|t| t.anzol.as_mut()) else { return };
+        for p in hook.tick(now, angler, target) {
+            self.entities.handle(p, &mut self.player);
+        }
+    }
+
     /// O próprio jogador tem anzol na água (`fishEntity`).
     fn own_fishing(&self) -> bool {
         self.entities.list.values().any(|e| matches!(e.kind, crate::entities::Kind::Object { kind: crate::naovivas::FISH_HOOK, data } if Some(data) == self.entities.own_id))
@@ -3154,9 +4436,10 @@ impl Game {
 
     /// Linhas dos anzóis (`RenderFish`): o pescador é a entidade do campo `data` do 0x0E. O próprio
     /// jogador em primeira pessoa segura a vara na frente da câmera; os outros, na mão pelo corpo.
-    fn fishing_lines(&self, t: f32) -> mc_world::mesh::Geometry {
+    fn fishing_lines(&self, geo: &mut mc_world::mesh::Geometry, t: f32, cam_eye: DVec3, px: f64) {
         use crate::entities::Kind;
-        let mut geo = mc_world::mesh::Geometry::default();
+        geo.vertices.clear();
+        geo.indices.clear();
         let td = t as f64;
         for e in self.entities.list.values() {
             let Kind::Object { kind: crate::naovivas::FISH_HOOK, data } = e.kind else { continue };
@@ -3186,7 +4469,42 @@ impl Game {
                 let (s, c) = (crate::mth::sin(b) as f64, crate::mth::cos(b) as f64);
                 (DVec3::new(pos.x - c * 0.35 - s * 0.8, pos.y + eye - 0.45, pos.z - s * 0.35 + c * 0.8), if sneak { -0.1875 } else { 0.0 })
             };
-            interact::fishing_line(&mut geo, rod, hook, dy, white_uv());
+            interact::fishing_line(geo, rod, hook, dy, white_uv(), cam_eye, px);
+        }
+    }
+
+    /// `Features.hitboxes`: a caixa de colisão de cada jogador (ou de cada vivo) até `distance` blocos e, nos vivos,
+    /// o olhar em azul com 2 blocos. O próprio jogador só fora da primeira pessoa.
+    fn lz_hitboxes_geo(&self, m: &crate::lzmods::Hitbox, partial: f32) -> mc_world::mesh::Geometry {
+        use crate::entities::{Kind, ARMOR_STAND};
+        let mut geo = mc_world::mesh::Geometry::default();
+        let view = self.player.pos;
+        let lerp = |a: f32, b: f32| a + (b - a) * partial;
+        let mut draw = |geo: &mut mc_world::mesh::Geometry, pos: DVec3, w: f64, h: f64, eye: f64, pitch: f32, yaw: f32| {
+            let f = w / 2.0;
+            interact::line_box(geo, pos - DVec3::new(f, 0.0, f), pos + DVec3::new(f, h, f), white_uv(), m.color, m.width);
+            if m.look {
+                let from = pos + DVec3::new(0.0, eye, 0.0);
+                interact::line_w(geo, from, from + interact::look_vector(pitch, yaw) * 2.0, white_uv(), [0x3F, 0x7F, 0xFF, 0xFF], m.width);
+            }
+        };
+        for (id, e) in &self.entities.list {
+            if Some(*id) == self.entities.own_id {
+                continue;
+            }
+            let player = matches!(e.kind, Kind::Player { .. });
+            let living = player || matches!(e.kind, Kind::Mob(_) | Kind::Object { kind: ARMOR_STAND, .. });
+            if !(if m.players { player } else { living }) || e.invisible() || e.pos.distance_squared(view) > m.distance * m.distance {
+                continue;
+            }
+            let (w, h) = e.size();
+            let pos = e.prev.lerp(e.pos, partial as f64);
+            draw(&mut geo, pos, w as f64, h as f64, e.eye_height() as f64, lerp(e.prev_pitch, e.pitch), lerp(e.prev_head_yaw, e.head_yaw));
+        }
+        if self.camera.third_person != 0 {
+            let p = &self.player;
+            let pos = p.prev.lerp(p.pos, partial as f64);
+            draw(&mut geo, pos, 0.6, 1.8, p.eye_height() as f64, p.pitch, p.yaw);
         }
         geo
     }
@@ -3220,6 +4538,239 @@ impl Game {
     }
 
     /// `!hideGUI || currentScreen != null` (chat, inventário e menus contam como tela).
+    /// `NetHandlerPlayClient.handleChat`: o `ClientChatReceivedEvent` (Auto GG e Ocultar nick do LzTweaks) e depois a
+    /// barra de ação (`position` 2) ou o chat.
+    fn receive_chat(&mut self, mut comp: crate::chat::Component, position: u8) {
+        // A resposta de uma consulta automática do ping do TAB não vai para o chat.
+        if position != 2 {
+            let texto = comp.unformatted_text();
+            if self.ping_tab.resposta(self.hud.ticks, &texto) {
+                self.diag_cliques.log(format!("{} {} ping-tab | resposta: {texto}", self.caixa.tick(), self.caixa.ms()));
+                return;
+            }
+        }
+        self.lz.autogg_chat(&comp.unformatted_text(), position, Instant::now());
+        if let Some(f) = self.lz.hide_nick(&comp.formatted_text(), &self.name) {
+            comp = crate::chat::Component::text(f);
+        }
+        if position == 2 {
+            // setRecordPlaying(getUnformattedText()): a cor só vem dos códigos § dentro do texto.
+            self.hud.action_bar = Some((comp.unformatted_text(), self.hud.ticks));
+        } else {
+            self.hud.add_chat(&mut self.ui, &comp);
+        }
+    }
+
+    /// `ClientHud.bounds` do retrovisor e o `RearView.draw` em px da janela; no editor vira alvo.
+    fn rear_draw(&mut self, gui_scale: f32, (w, h): (u32, u32)) -> Option<mc_render::rearview::RearDraw> {
+        let m = self.lz.rear?;
+        if !self.spawned || self.hide_gui || self.hud.show_debug {
+            return None;
+        }
+        let (sw, sh) = ((w as f32 / gui_scale).ceil() as i32, (h as f32 / gui_scale).ceil() as i32);
+        let (dw, dh) = m.size();
+        let (bw, bh) = ((dw * m.scale).ceil() as i32, (dh * m.scale).ceil() as i32);
+        let px = if m.x < 0 { sw - bw + m.x } else { m.x };
+        let py = if m.y < 0 { (sh - bh) / 2 } else { m.y };
+        let (bx, by) = (px.min(sw - bw).max(0) as f32, py.min(sh - bh).max(0) as f32);
+        if self.hud.editing_huds {
+            self.hud.lz_bounds.push(("rearview", [bx, by, bw as f32, bh as f32], m.scale));
+        }
+        let k = gui_scale;
+        Some(mc_render::rearview::RearDraw {
+            rect: [bx * k, by * k, dw * m.scale * k, dh * m.scale * k],
+            border_w: 1.5 * m.scale * k,
+            radius: m.radius * m.scale * k,
+            border: m.border_color,
+            show_border: m.border,
+            mirror: m.mirror,
+        })
+    }
+
+    /// `RearView.target`: o jogador mais perto (com perfil real na tab, UUID v4, fora do espectador) até
+    /// `trackDistance` na horizontal; o já acompanhado conta 25% mais perto.
+    fn rear_target(&mut self, view: DVec3, m: &crate::lzmods::RearCfg, partial: f32) -> Option<DVec3> {
+        if !m.track {
+            self.rear_tracked = None;
+            return None;
+        }
+        let mut best = (f64::INFINITY, None);
+        for e in self.entities.list.values() {
+            let crate::entities::Kind::Player { uuid, .. } = &e.kind else { continue };
+            if (uuid.0 >> 76) & 0xF != 4 || self.entities.players.get(uuid).is_none_or(|p| p.gamemode == 3) {
+                continue;
+            }
+            let (dx, dz) = (e.pos.x - view.x, e.pos.z - view.z);
+            if dx * dx + dz * dz > m.track_distance * m.track_distance {
+                continue;
+            }
+            let d = e.pos.distance_squared(view);
+            if d < 1.0 {
+                continue;
+            }
+            let score = d * if Some(*uuid) == self.rear_tracked { 0.75 } else { 1.0 };
+            if score < best.0 {
+                best = (score, Some((*uuid, e.prev, e.pos, e.eye_height() as f64)));
+            }
+        }
+        self.rear_tracked = best.1.map(|b| b.0);
+        best.1.map(|(_, prev, pos, eye)| (prev, pos, eye)).map(|(prev, pos, eye)| prev.lerp(pos, partial as f64) + DVec3::new(0.0, eye, 0.0))
+    }
+
+    /// `RearView.render`: o mundo de novo, do olho do jogador olhando para trás (ou para o jogador acompanhado), sem
+    /// mão nem GUI, numa textura do tamanho do espelho, a cada `every` quadros.
+    fn render_rear_view(&mut self, sky: &mc_render::Sky, draws: [&[mc_render::SkyDraw]; 3], gui_scale: f32, partial: f32) {
+        let Some(m) = self.lz.rear else { return };
+        if !self.spawned || self.hide_gui || self.renderer.is_none() {
+            return;
+        }
+        self.rear_frame = self.rear_frame.wrapping_add(1);
+        if self.rear_frame % m.every != 0 {
+            return;
+        }
+        let p = &self.player;
+        let eye = p.prev.lerp(p.pos, partial as f64) + DVec3::new(0.0, p.eye_height(), 0.0);
+        let (yaw, pitch) = match self.rear_target(eye, &m, partial) {
+            Some(t) => {
+                let d = t - eye;
+                ((-d.x).atan2(d.z).to_degrees() as f32, -(d.y.atan2((d.x * d.x + d.z * d.z).sqrt()).to_degrees()) as f32)
+            }
+            None => {
+                let p = &self.player;
+                (p.prev_yaw + (p.yaw - p.prev_yaw) * partial + 180.0, m.pitch)
+            }
+        };
+        let cam = mc_render::Camera { eye: eye.as_vec3(), yaw, pitch, fov_deg: m.fov, view_distance: self.menu.settings.render_distance.clamp(2, 32) as f32 * 16.0, view: None, sky_view: None };
+        let r = self.renderer.as_mut().unwrap();
+        // O E: do F3 continua sendo o do quadro principal.
+        let rendered = self.entities.rendered;
+        let mut models = self.entities.draw(&cam, partial, &self.world, r, &mut self.jar, &mut self.ui, cam.view_distance, &mut self.items, &self.table, Some(crate::entities::Anchor::of_player(&self.player)), None);
+        models.extend(self.tiles.draw(&cam, partial, &self.world, r, &mut self.jar, self.entities.textures_mut(), &mut self.ui, None));
+        let ui = self.rear_ui.get_or_insert_with(|| mc_render::ui::UiBatch::new(mc_render::ui::Font::empty()));
+        let particles = Default::default();
+        let frame = Frame {
+            rear_view: None,
+            blur: 0.0,
+            shader: None,
+            cam: &cam,
+            hand: None,
+            sky,
+            sky_draws: draws[0],
+            weather_draws: draws[1],
+            late_draws: draws[2],
+            models: &models,
+            additive: &self.entities.additive,
+            overlay: &self.entities.overlay,
+            labels: &self.entities.labels,
+            front: 0..0,
+            overlay_far: self.entities.overlay.len(),
+            particles: &particles,
+            ui,
+            gui_scale,
+            crosshair: false,
+            gui_models: None,
+            visible: None,
+            far: None,
+            luz: None,
+            lentes: &[],
+            abate: None,
+        };
+        let (tw, th) = m.texture_size(gui_scale);
+        self.entities.rendered = rendered;
+        if let Err(e) = r.render_mirror(&frame, tw, th) {
+            eprintln!("retrovisor: {e}");
+        }
+    }
+
+    /// `Blur.open` / `frame`: o raio do desfoque do mundo neste quadro (px da janela), com a entrada suave.
+    fn lz_blur_radius(&mut self) -> f32 {
+        use crate::lzmods::BlurScreen;
+        let screen = if self.menu.screen == crate::menu::Screen::LzModules {
+            Some(BlurScreen::Client(self.hud.editing_huds))
+        } else if self.menu.screen == crate::menu::Screen::MushBusca {
+            // A busca é o painel do overlay: o mundo atrás continua nítido.
+            None
+        } else if self.menu.screen == crate::menu::Screen::Pause {
+            Some(BlurScreen::Pause)
+        } else if self.menu.screen != crate::menu::Screen::None {
+            Some(BlurScreen::Other)
+        } else if self.inv.is_open() {
+            Some(BlurScreen::Container)
+        } else if self.hud.chat_open {
+            Some(BlurScreen::Chat)
+        } else {
+            None
+        };
+        let want = self.spawned && matches!((self.lz.blur, screen), (Some(b), Some(s)) if b.wanted(s));
+        match (want, self.lz_blur_at) {
+            (true, None) => self.lz_blur_at = Some(Instant::now()),
+            (false, Some(_)) => self.lz_blur_at = None,
+            _ => {}
+        }
+        match (self.lz.blur, self.lz_blur_at) {
+            (Some(b), Some(t)) => b.radius_at(t.elapsed().as_secs_f32() * 1000.0),
+            _ => 0.0,
+        }
+    }
+
+    /// `lz_desempenho`: distâncias de entidades e tile entities, hologramas, nomes e os limites de FPS.
+    fn lz_perf(&mut self, lzc: &crate::lzcfg::LzConfig) {
+        let p = crate::lzcfg::Perf::from(lzc);
+        self.entities.perf = p;
+        self.tiles.max_dist_sq = (p.tile_distance < 64).then(|| p.tile_dist_sq(4096.0));
+        self.perf = p;
+    }
+
+    /// `Features.world` (Horário fixo): `setWorldTime` só no cliente.
+    fn lz_fixed_time(&mut self) {
+        if let Some(t) = self.lz.fixed_time().filter(|_| self.spawned) {
+            self.time_of_day = t;
+            self.atmos.set_time(t);
+        }
+    }
+
+    /// Os eixos do F3 para a passada da mão (`h` = altura da tela em pixels).
+    fn world_directions_item(&self, view: &crate::camera::View, h: u32) -> DrawItem {
+        // Um pixel a 0,1 de distância na projeção da mão.
+        let px = 2.0 * 0.1 * (view.hand_fov.to_radians() / 2.0).tan() / h.max(1) as f32;
+        let mut geo = mc_world::mesh::Geometry::default();
+        interact::world_directions(&mut geo, view.orient, px, white_uv());
+        DrawItem { tex: Tex::Ui, geo, translucent: true }
+    }
+
+    /// `reducedDebugInfo` do servidor (S19 22/23) ou das opções.
+    fn reduced_debug(&self) -> bool {
+        self.player.reduced_debug || self.menu.settings.reduced_debug_info
+    }
+
+    /// `renderWorldDirections`: os eixos do F3 aparecem (no lugar da mira) com o F3 aberto, sem F1 e sem
+    /// `reducedDebugInfo`; só em primeira pessoa, onde ficam na frente dos olhos.
+    fn world_directions_on(&self) -> bool {
+        self.hud.show_debug && !self.hide_gui && !self.reduced_debug() && self.camera.third_person == 0
+    }
+
+    /// `GuiIngame.showCrosshair`: com o F3 aberto (sem `reducedDebugInfo`) não há mira; no espectador, só mirando
+    /// uma entidade ou um bloco cujo tile entity é um `IInventory`.
+    fn show_crosshair(&self) -> bool {
+        if self.hud.show_debug && !self.reduced_debug() {
+            return false;
+        }
+        if self.hud.gamemode != 3 {
+            return true;
+        }
+        if self.target_entity.is_some() {
+            return true;
+        }
+        // O `objectMouseOver`: o `refresh_target` (getMouseOver) também traça blocos no espectador (alcance 4,5).
+        self.target.is_some_and(|h| INVENTORY_BLOCKS.contains(&(self.world.block(h.pos.0, h.pos.1, h.pos.2) >> 4)))
+    }
+
+    /// A mira do LzTweaks substitui a vanilla neste quadro (`ClientHud.crosshair` cancela o `Pre CROSSHAIRS`).
+    fn lz_crosshair_on(&self) -> bool {
+        let base = self.spawned && !self.inv.is_open() && self.menu.screen == crate::menu::Screen::None;
+        base && self.lz_huds.crosshair.as_ref().is_some_and(|m| m.replaces(self.camera.third_person != 0, self.hud.show_debug, self.hide_gui, self.hud.gamemode == 3))
+    }
+
     fn gui_visible(&self) -> bool {
         !self.hide_gui || self.hud.chat_open || self.inv.is_open() || self.menu.screen != crate::menu::Screen::None
     }
@@ -3308,6 +4859,7 @@ impl Game {
             .entities
             .players
             .iter()
+            .filter(|(uuid, p)| !p.is_npc(uuid.0))
             .map(|(uuid, p)| crate::tab_list::Entry {
                 uuid: *uuid,
                 profile: p.name.clone(),
@@ -3316,7 +4868,8 @@ impl Game {
                     None => sb.format_name(&p.name),
                 },
                 team: sb.player_team.get(&p.name).cloned().unwrap_or_default(),
-                ping: p.ping,
+                // Servidor que esconde a latência (0 para todos): o que o `/ping` respondeu.
+                ping: if p.ping > 0 { p.ping } else { self.ping_tab.ping(&p.name).unwrap_or(p.ping) },
                 spectator: p.gamemode == 3,
                 head: None,
             })
@@ -3380,29 +4933,113 @@ impl Game {
 
     /// Sai do servidor e mostra `screen` (lista ou motivo da desconexão).
     fn leave(&mut self, screen: crate::menu::Screen) {
-        self.net = None;
+        self.stop_net();
         // NetHandlerPlayClient novo a cada conexão: o playerInfoMap (lista do tab) começa vazio. O reset_world
         // só limpa as entidades do mundo (o S01/S07 da mesma conexão mantém a lista), então os nicks do servidor
         // anterior ficavam no tab do próximo.
-        self.entities.players.clear();
+        self.entities.new_connection();
         self.clear_server_pack();
         self.reset_world(0);
         self.far.set_world(None, self.renderer.as_mut());
-        self.hud = Hud::default();
-        self.inv = Inventory::default();
+        // O rascunho do Chat persistente passa para a próxima conexão (memória da sessão do jogo).
+        self.hud = self.hud.for_next_connection();
+        // Inventário novo a cada conexão, mas com as opções do LzTweaks: sem isso o `centralizar` voltava a
+        // false e, em qualquer servidor, os efeitos de poção empurravam o inventário para a direita.
+        self.inv = Inventory { center: self.inv_tweaks.center, ..Inventory::default() };
         self.target = None;
         self.target_entity = None;
-        self.digging = None;
+        if let Some(m) = self.mush.as_mut() {
+            m.fechar_busca();
+        }
+        self.controle.novo_controlador();
         self.set_grab(false);
         self.menu.in_game = false;
         self.menu.show(screen);
     }
 
+    fn stop_net(&mut self) {
+        if let Some(net) = self.net.take() {
+            self.closing_connections.push(net.stop());
+        }
+    }
+
+    /// "Entrar de novo na conta": código de dispositivo numa thread; o navegador abre e o código vai para a área de
+    /// transferência. Ao terminar, o jogo volta ao servidor.
+    fn start_relogin(&mut self) {
+        let Some(rx) = self.session.as_ref().and_then(crate::sessao::entrar_de_novo) else { return };
+        self.relogin = Some(rx);
+        let aviso = "Pedindo um código à Microsoft...".to_string();
+        self.menu.show(crate::menu::Screen::Relogin { aviso, codigo: String::new(), url: String::new() });
+    }
+
+    /// Login de novo em andamento e o botão "Entrar de novo" da tela de erro.
+    fn poll_sessao(&mut self) {
+        let precisa = crate::sessao::precisa_entrar();
+        if precisa != self.precisa_entrar {
+            self.precisa_entrar = precisa;
+            if matches!(self.menu.screen, crate::menu::Screen::Disconnected(..)) {
+                self.menu.reinit();
+            }
+        }
+        // O vigia (ou o join) renovou: a sessão da memória acompanha o arquivo.
+        if let Some(nova) = crate::sessao::renovada() {
+            if self.session.as_ref().is_some_and(|s| s.uuid == nova.uuid) {
+                self.menu.session = Some(nova.clone());
+                self.session = Some(nova);
+            }
+        }
+        let Some(rx) = &self.relogin else { return };
+        let ev = match rx.try_recv() {
+            Ok(ev) => ev,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.relogin = None;
+                return;
+            }
+        };
+        match ev {
+            crate::sessao::Evento::Codigo { url, codigo, abriu, copiou } => {
+                let conta = self.session.as_ref().map_or("", |s| s.name.as_str());
+                let site = url.trim_start_matches("https://").trim_start_matches("www.");
+                let aviso = format!(
+                    "1. Abra {site}{}\n2. Entre com a conta {conta}\n3. {} o código abaixo\nO jogo volta ao servidor sozinho.",
+                    if abriu { " (o navegador já abriu)" } else { " no navegador" },
+                    if copiou { "Cole (Ctrl+V)" } else { "Digite" },
+                );
+                if matches!(self.menu.screen, crate::menu::Screen::Relogin { .. }) {
+                    self.menu.show(crate::menu::Screen::Relogin { aviso, codigo, url });
+                }
+            }
+            crate::sessao::Evento::Pronto(res) => {
+                self.relogin = None;
+                // Cancelado no meio: a sessão nova fica gravada, mas o jogo não sai da tela em que está.
+                let ativo = matches!(self.menu.screen, crate::menu::Screen::Relogin { .. });
+                match res {
+                    Ok(s) => {
+                        self.menu.session = Some(s.clone());
+                        self.session = Some(s);
+                        if ativo {
+                            if self.server.is_empty() {
+                                self.menu.show(crate::menu::Screen::ServerList);
+                            } else {
+                                self.join(self.server.clone());
+                            }
+                        }
+                    }
+                    Err(e) if ativo => self.menu.show(crate::menu::Screen::Disconnected("connect.failed".into(), e)),
+                    Err(e) => eprintln!("sessão: {e}"),
+                }
+            }
+        }
+    }
+
     fn join(&mut self, addr: String) {
         self.leave(crate::menu::Screen::Connecting(addr.clone()));
         self.server = addr.clone();
-        let view = self.menu.settings.render_distance.clamp(2, 32) as u8;
-        self.net = Some(net::start(addr, self.name.clone(), self.session.clone(), view));
+        self.menu.servidor = addr.clone();
+        self.lz_feat.connected();
+        let record = crate::lzcfg::LzConfig::load().bool("mod_replay", "enabled", false);
+        self.net = Some(net::start(addr, self.name.clone(), self.session.clone(), record));
     }
 
     /// Escala da GUI pelas opções (`ScaledResolution`).
@@ -3418,14 +5055,294 @@ impl Game {
         (w as f32 / s, h as f32 / s)
     }
 
+    /// `GuiScreen.isCtrlKeyDown`: qualquer Ctrl seguro.
+    fn ctrl_down(&self) -> bool {
+        self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight) || self.ctrl_held
+    }
+
+    fn shift_held(&self) -> bool {
+        self.shift_keys.contains(&true)
+    }
+
     /// A keybind `desc` (`key.forward`...) está apertada? Botões do mouse usam códigos negativos.
     fn bind_down(&self, desc: &str) -> bool {
         let code = self.menu.settings.key(desc);
         match code {
-            -100 => self.left_down,
-            -99 => self.right_down,
-            c if c > 0 => crate::settings::winit_key(c).is_some_and(|k| self.keys.contains(&k)),
+            c if c < 0 => self.controle.teclas.botao(c),
+            c if c > 0 => crate::settings::winit_key(c).is_some_and(|k| match k {
+                // As telas limpam a fila do jogo, mas Shift pode continuar fisicamente apertado.
+                KeyCode::ShiftLeft => self.shift_keys[0],
+                KeyCode::ShiftRight => self.shift_keys[1],
+                _ => self.keys.contains(&k),
+            }),
             _ => false,
+        }
+    }
+
+    /// Quem está na tab, para o Mush Overlay.
+    fn mush_scene(&self) -> crate::mush::Scene<'_> {
+        let no_screen = self.grabbed && !self.hud.chat_open && !self.inv.is_open() && self.menu.screen == crate::menu::Screen::None;
+        let key = self.mush.as_ref().map_or(0, |m| m.cfg.key);
+        mush_scene(&self.entities, &self.hud.scoreboard, &self.server, &self.name, &self.keys, key, self.spawned, no_screen, self.inv.mouse)
+    }
+
+    /// Mush Overlay: as fontes do `Ui` vão ao atlas quando a escala muda; desenhado por cima de tudo.
+    fn draw_mush(&mut self, w: f32, h: f32, gui_scale: f32) {
+        self.conferir_busca_mush();
+        let Some(mut m) = self.mush.take() else { return };
+        if let (Some(f), Some(r)) = (&mut self.mush_fonts, &mut self.renderer) {
+            for font in [&mut f.bold, &mut f.font, &mut f.small] {
+                if let Some((x, y, pw, ph, rgba)) = font.build(gui_scale.round().max(1.0) as u32, r.ui_scale(), r.ui_generation()) {
+                    r.write_ui_physical(x, y, pw, ph, &rgba);
+                }
+            }
+        }
+        if let Some(fonts) = &self.mush_fonts {
+            let bed = self.icon_map.get(&icon_key(&bed_item())).copied();
+            let no_screen = self.grabbed && !self.hud.chat_open && !self.inv.is_open() && self.menu.screen == crate::menu::Screen::None;
+            let sc = mush_scene(&self.entities, &self.hud.scoreboard, &self.server, &self.name, &self.keys, m.cfg.key, self.spawned, no_screen, self.inv.mouse);
+            m.draw(&mut self.ui, fonts, &sc, w.ceil(), h.ceil(), |ui, x, y, size, color| {
+                if let Some(slot) = bed {
+                    let (sx, sy) = mc_render::items::icon_origin(slot);
+                    ui.sprite_alpha(x, y, size, size, sx as f32, sy as f32, mc_render::ui::ITEM_PX as f32, mc_render::ui::ITEM_PX as f32, color);
+                }
+            });
+        }
+        self.mush = Some(m);
+    }
+
+    /// `ClientHud.tick` e `Features.tick` no fim do tick do jogador: cronômetro segurado e combo (o Toggle Sprint
+    /// entra como tecla segurada, nas teclas do tick).
+    fn lz_tick_features(&mut self) {
+        let down = self.grabbed && crate::settings::winit_key(self.lz.stopwatch_key).is_some_and(|k| self.keys.contains(&k));
+        self.lz_feat.stopwatch_held(self.lz.stopwatch_key > 0 && down);
+        if self.lz.sprint_key == 0 {
+            self.lz_feat.sprint = false;
+        }
+        // Ping do TAB onde a lista não traz a latência (Mush: 0 para todos, mas tem o `/ping nick`).
+        if self.lz.ping_consulta && self.hud.show_tab && self.server.to_lowercase().contains(SERVIDOR_COM_PING) {
+            let jogadores = self.entities.players.iter().filter(|(u, p)| p.ping <= 0 && !uuid_de_npc(u.0)).map(|(_, p)| p.name.as_str());
+            if let Some(comando) = self.ping_tab.proxima(self.hud.ticks, jogadores) {
+                self.diag_cliques.log(format!("{} {} ping-tab | enviado: {comando}", self.caixa.tick(), self.caixa.ms()));
+                self.send(serverbound::chat(&comando));
+            }
+        }
+        let target = self.lz_feat.combo_target().and_then(|id| self.entities.list.get(&id)).map(|e| e.hurt_time);
+        self.lz_feat.tick_combo(target, self.player.hurt_time);
+    }
+
+    /// `ClientHud.overlay`: os HUDs do LzTweaks ligados (os glifos da Inter vão ao atlas quando a escala muda).
+    /// O `pack.png` do pacote de cima numa casa do atlas, lido de novo só quando o pacote muda.
+    fn load_pack_icon(&mut self) {
+        let top = self.menu.settings.resource_packs.last().cloned().unwrap_or_default();
+        // O atlas da GUI é refeito na recarga de recursos: a geração muda e o ícone é regravado.
+        let generation = self.renderer.as_ref().map_or(0, |r| r.ui_generation());
+        if self.lz_pack_icon.as_ref().is_some_and(|p| p.0 == top && p.2 == generation) {
+            return;
+        }
+        let png = if top.is_empty() {
+            self.jar.default_icon()
+        } else {
+            mc_render::resources::read_entry(&mc_render::resources::resourcepacks_dir().join(&top), None).and_then(|e| e.icon)
+        };
+        let slot = self.lz_pack_icon.as_ref().and_then(|p| p.1);
+        let mut out = None;
+        if let (Some(png), Some(r)) = (png, &mut self.renderer) {
+            if let Ok(img) = image::load_from_memory(&png) {
+                // Reduzido com filtro (o ícone fica com ~20 px na tela); a casa é reaproveitada na troca de pacote.
+                let img = image::imageops::resize(&img.to_rgba8(), 32, 32, image::imageops::FilterType::Triangle);
+                let slot = slot.unwrap_or_else(|| {
+                    let s = self.next_favicon;
+                    self.next_favicon -= 1;
+                    s
+                });
+                let (x, y) = icon_origin(slot);
+                r.write_ui(x, y, 32, 32, img.as_raw());
+                out = Some(slot);
+            }
+        }
+        self.lz_pack_icon = Some((top, out.or(slot), generation));
+    }
+
+    /// Os glifos da Inter no atlas da GUI, regravados quando a escala ou o atlas mudam.
+    fn build_lz_glyphs(&mut self, gui_scale: f32) {
+        if let (Some(f), Some(r)) = (&mut self.lz_font, &mut self.renderer) {
+            if let Some((x, y, pw, ph, rgba)) = f.build(gui_scale.round().max(1.0) as u32, r.ui_scale(), r.ui_generation()) {
+                r.write_ui_physical(x, y, pw, ph, &rgba);
+            }
+        }
+    }
+
+    fn draw_lz_huds(&mut self, w: f32, h: f32, gui_scale: f32) {
+        if self.lz_huds.is_empty() {
+            return;
+        }
+        self.build_lz_glyphs(gui_scale);
+        let (sw, sh) = (w.ceil() as i32, h.ceil() as i32);
+        let preview = self.hud.editing_huds;
+        if !self.lz_huds.text.is_empty() {
+            let held = self.held().map(|s| {
+                // getDisplayName + "  " + durabilidade (durability(s, 0)) ou "x" + quantidade.
+                let name = s.display_name().map(str::to_string).unwrap_or_else(|| self.lang.stack_name(&s).unwrap_or_default());
+                let max = crate::containers::max_damage(s.id);
+                let v = if crate::containers::is_damageable(&s) {
+                    if max <= 0 { String::new() } else { format!("{}%", ((100.0 * (max - s.damage as i32) as f32 / max as f32) + 0.5).floor().max(0.0) as i32) }
+                } else {
+                    format!("x{}", s.count)
+                };
+                (name, v)
+            });
+            if self.lz_huds.text.iter().any(|t| t.id == "pack") {
+                self.load_pack_icon();
+            }
+            let biome = if self.lz_huds.text.iter().any(|t| t.id == "coords") {
+                let (bx, bz) = (self.player.pos.x.floor() as i32, self.player.pos.z.floor() as i32);
+                mc_world::biome::biome(self.world.biome_at(bx, bz)).name.to_string()
+            } else {
+                String::new()
+            };
+            let p = &self.player;
+            let mut d = crate::lzhud::HudData {
+                preview,
+                fps: self.fps,
+                features: &mut self.lz_feat,
+                ping: self.entities.players.values().find(|e| e.name == self.name).map(|e| e.ping),
+                pos: p.pos.to_array(),
+                prev: p.prev.to_array(),
+                yaw: p.yaw,
+                biome,
+                held,
+                server: (!self.server.is_empty()).then(|| self.server.clone()),
+                saturation: self.hud.food_saturation,
+                packs: &self.menu.settings.resource_packs,
+                pack_icon: self.lz_pack_icon.as_ref().and_then(|p| p.1),
+                world_time: self.time_of_day.abs(),
+                sneak_toggled: self.lz.sneak,
+            };
+            let font = self.lz_font.as_ref();
+            // Primeiro os HUDs com posição própria, depois os da âncora de baixo, que se acomodam acima do que já está
+            // na tela (placar, ping, os outros dos cantos).
+            for anchored in [false, true] {
+                for i in 0..self.lz_huds.text.len() {
+                    if crate::lzhud::anchored_bottom(&self.lz_huds.text[i].style) != anchored {
+                        continue;
+                    }
+                    let lines = self.lz_huds.lines(i, &mut d);
+                    let m = &self.lz_huds.text[i];
+                    // No editor um HUD sem valor mostra o nome dele (`draw_text`). Embaixo do painel do menu não aparece,
+                    // mas o lugar continua dele (nada pula ao abrir e fechar o menu).
+                    let mark = self.ui.mark();
+                    if let Some(b) = crate::lzhud::draw_text(&mut self.ui, font, m, &lines, preview, sw, sh, &self.hud.lz_bounds) {
+                        crate::hud::hide_under(&mut self.ui, mark, self.hud.menu_cover);
+                        self.hud.lz_bounds.push((m.id, b, m.style.scale));
+                    }
+                }
+            }
+        }
+        let font = self.lz_font.as_ref();
+        if let Some(m) = &self.lz_huds.armor {
+            let a = |i: usize| self.inv.player.get(i).and_then(Option::as_ref);
+            let stacks = [self.inv.hotbar(self.hud.selected), a(5), a(6), a(7), a(8)];
+            let icons = &self.icon_map;
+            let mark = self.ui.mark();
+            let b = crate::lzhud::draw_armor(&mut self.ui, font, m, stacks, sw, sh, &self.hud.lz_bounds, |ui, s, x, y| {
+                if let Some(slot) = icons.get(&icon_key(s)) {
+                    ui.item_icon(*slot, x, y, 16.0);
+                }
+            });
+            // Sem armadura o editor de HUD mostra o nome.
+            let b = b.or_else(|| preview.then(|| crate::lzhud::draw_preview(&mut self.ui, font, &m.style, module_title("armor"), sw, sh, &self.hud.lz_bounds)));
+            crate::hud::hide_under(&mut self.ui, mark, self.hud.menu_cover);
+            if let Some(b) = b {
+                self.hud.lz_bounds.push(("armor", b, m.style.scale));
+            }
+        }
+        // `items` / `resources`: as somas do `mainInventory` (slots 9..44 da janela do jogador).
+        let main = self.inv.player.get(9..45);
+        for m in &self.lz_huds.items {
+            let lines = m.lines(main);
+            let icons = &self.icon_map;
+            let mark = self.ui.mark();
+            let b = crate::lzhud::draw_icons(&mut self.ui, font, &m.style, m.horizontal, &lines, sw, sh, &self.hud.lz_bounds, |ui, s, x, y| {
+                if let Some(slot) = icons.get(&icon_key(s)) {
+                    ui.item_icon(*slot, x, y, 16.0);
+                }
+            });
+            let b = b.or_else(|| preview.then(|| crate::lzhud::draw_preview(&mut self.ui, font, &m.style, module_title(m.id), sw, sh, &self.hud.lz_bounds)));
+            crate::hud::hide_under(&mut self.ui, mark, self.hud.menu_cover);
+            if let Some(b) = b {
+                self.hud.lz_bounds.push((m.id, b, m.style.scale));
+            }
+        }
+    }
+
+    /// Tecla do zoom do LzTweaks apertada em jogo (`Zoom.wanted`).
+    fn zoom_down(&self) -> bool {
+        self.grabbed
+            && self.spawned
+            && self.lz.zoom.as_ref().is_some_and(|z| crate::settings::winit_key(z.key).is_some_and(|k| self.keys.contains(&k)))
+    }
+
+    /// Teclas dos mods em jogo (`KeyInputEvent` / `KeyBinding.isPressed` sem tela aberta).
+    fn lz_key(&mut self, c: i32) {
+        if c <= 0 {
+            return;
+        }
+        // LzTweaksMod.onTick: CONFIG.isPressed() sem tela aberta abre o ConfigScreen.
+        if c == self.lz_menu_key {
+            self.open_lz_menu();
+            return;
+        }
+        if c == self.lz.item_lock_key {
+            let slot = self.hud.selected as usize;
+            self.inv.locked_hotbar[slot] = !self.inv.locked_hotbar[slot];
+        }
+        if let Some(action) = self.lz.waypoint_keys.and_then(|keys| keys.iter().position(|k| *k == c)) {
+            let world = self.waypoint_world();
+            if self.waypoints.press(action, world, self.player.pos, &mut self.menu.settings.extra) {
+                self.menu.settings.save();
+            }
+        }
+        if let Some(msg) = self.lz.autotext_for(c, Instant::now()) {
+            self.send(serverbound::chat(&msg));
+        }
+        // Busca de jogador: Enter com o overlay na tela, ou a tecla dedicada (se o jogador escolheu uma).
+        if c == ENTER_LWJGL && self.mush.as_ref().is_some_and(|m| m.covering()) {
+            self.abrir_busca_mush(KeyCode::Enter);
+            return;
+        }
+        if let Some(k) = self.mush.as_ref().filter(|m| m.cfg.busca_key == c).and_then(|_| crate::settings::winit_key(c)) {
+            self.abrir_busca_mush(k);
+            return;
+        }
+        if let Some(m) = self.mush.as_mut().filter(|m| m.cfg.key == c) {
+            m.key_pressed();
+        }
+        // RearView.tick: a tecla liga e desliga o módulo (e grava no cfg).
+        if c == self.lz.rear_key {
+            let on = self.lz.rear.is_some();
+            if crate::lzcfg::LzConfig::set_bool("mod_rearview", "enabled", !on).is_ok() {
+                self.reload_lz_from(&crate::lzcfg::LzConfig::load());
+            }
+        }
+        if c == self.lz.sneak_key {
+            self.lz.sneak = !self.lz.sneak;
+        }
+        if c == self.lz.stopwatch_key {
+            self.lz_feat.stopwatch_pressed();
+        }
+        if c == self.lz.sprint_key {
+            self.lz_feat.sprint = !self.lz_feat.sprint;
+        }
+        // PerspectiveMod.onKeyPress: alterna, a câmera começa no olhar do jogador e força a visão de costas.
+        if c == self.lz.perspective_key {
+            if self.lz.perspective.take().is_some() {
+                self.camera.third_person = self.lz.prev_view;
+            } else {
+                self.lz.perspective = Some((self.player.yaw, self.player.pitch));
+                self.lz.prev_view = self.camera.third_person;
+                self.camera.third_person = 1;
+            }
         }
     }
 
@@ -3433,6 +5350,10 @@ impl Game {
     fn is_bind(&self, desc: &str, code: KeyCode) -> bool {
         let c = self.menu.settings.key(desc);
         c > 0 && crate::settings::lwjgl_code(code) == c
+    }
+
+    fn waypoint_world(&self) -> String {
+        format!("{}|{}", self.server.to_ascii_lowercase(), self.dimension)
     }
 
     /// C15 Client Settings com idioma, distância, chat e partes da skin.
@@ -3449,6 +5370,12 @@ impl Game {
 
     /// Aplica o que mudou nas opções: som, vsync, tela cheia, idioma e pacote de opções.
     fn apply_settings(&mut self) {
+        // Pack desligado por erro do wgpu: malhas de novo no formato normal e a opção volta a desligado.
+        if self.renderer.as_mut().is_some_and(|r| std::mem::take(&mut r.shaderpack_failed)) {
+            self.world.mark_all_dirty();
+            self.menu.settings.shader_pack.clear();
+            self.menu.settings.save();
+        }
         if self.applied.as_ref() == Some(&self.menu.settings) {
             return;
         }
@@ -3466,12 +5393,31 @@ impl Game {
                 w.set_fullscreen(if s.fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
             }
         }
+        // Shaderpack trocado nas opções: o pack novo e todas as malhas de novo (o terreno muda de formato).
+        if old.as_ref().is_some_and(|o| o.shader_pack != s.shader_pack) {
+            if let Some(r) = &mut self.renderer {
+                let path = crate::shaderpacks::path_of(&s.shader_pack);
+                match r.set_shaderpack(path.as_deref(), self.atmos.world.dimension, crate::gen_block_names::BLOCK_NAMES) {
+                    Ok((name, errs)) => {
+                        println!("shaderpack: {}", if name.is_empty() { "desligado" } else { &name });
+                        for e in errs {
+                            eprintln!("shaderpack: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("shaderpack: {e}"),
+                }
+            }
+            self.world.mark_all_dirty();
+        }
         // GameSettings.setOptionValue(GRAPHICS) -> RenderGlobal.loadRenderers: folhas novas e todas as malhas de novo.
         if old.as_ref().is_some_and(|o| o.fancy_graphics != s.fancy_graphics) {
             let mut table = (*self.table).clone();
-            table.set_fancy_leaves(s.fancy_graphics);
+            table.set_fancy_leaves(self.visuals.fancy_leaves(s.fancy_graphics));
             self.table = Arc::new(table);
             self.world.mark_all_dirty();
+        }
+        if std::mem::take(&mut self.menu.reload_cape) {
+            self.entities.reload_optifine_cape(&self.name);
         }
         if self.menu.language_changed {
             self.menu.language_changed = false;
@@ -3580,6 +5526,16 @@ impl Game {
                 self.set_grab(false);
             }
             Some(crate::menu::Action::Quit) => el.exit(),
+            Some(crate::menu::Action::Reconnect) => {
+                if !self.server.is_empty() {
+                    self.join(self.server.clone());
+                }
+            }
+            Some(crate::menu::Action::Relogin) => self.start_relogin(),
+            Some(crate::menu::Action::CancelRelogin) => {
+                crate::sessao::cancelar_login();
+                self.relogin = None;
+            }
             None => {}
         }
     }
@@ -3644,21 +5600,25 @@ impl Game {
     /// animações sem reiniciar o jogo, e refaz as malhas do mundo.
     fn reload_resources(&mut self) {
         let t0 = Instant::now();
+        self.pets.texturas_mudaram();
         let chosen = crate::packs::selected(&mut self.menu.settings);
         let paths = crate::packs::stack_paths(&chosen, self.server_pack.as_ref());
         for e in self.jar.set_packs(&paths) {
             eprintln!("pacote de recursos ignorado: {e}");
         }
         let mut table = BlockTable::with_models(&mut |p| self.jar.bytes(p));
-        table.set_fancy_leaves(self.menu.settings.fancy_graphics);
-        self.table = Arc::new(table);
-        let (atlas, missing) = match build_atlas(&mut self.jar, &self.table.textures) {
+        if self.visuals.connected_textures {
+            crate::connected_textures::load(&mut self.jar, &mut table);
+        }
+        table.set_fancy_leaves(self.visuals.fancy_leaves(self.menu.settings.fancy_graphics));
+        let (atlas, missing) = match build_atlas(&mut self.jar, &table.textures) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("recarga de recursos: {e}");
                 return;
             }
         };
+        self.table = Arc::new(table);
         if !missing.is_empty() {
             eprintln!("texturas não encontradas: {}", missing.join(", "));
         }
@@ -3667,6 +5627,7 @@ impl Game {
         if let Some(r) = &mut self.renderer {
             r.replace_atlases(&atlas, &ui_rgba);
             self.entities.textures_mut().reload_jar(r);
+            self.atmos.custom_sky = load_sky_textures(&mut self.jar, r);
         } else {
             self.atlas = Some((atlas, ui_rgba));
         }
@@ -3771,6 +5732,7 @@ impl Game {
                 // `handleSignEditorOpen`: sem tile entity de placa no lugar, abre uma placa vazia.
                 let block = (self.world.block(pos.0, pos.1, pos.2) >> 4) as u16;
                 let lines = self.tiles.tiles.get(&pos).filter(|_| crate::tile_entities::is_sign(block)).map_or_else(Default::default, |t| t.text.clone());
+                self.server_screen_replaces_chat();
                 self.inv.open_sign(pos, block, lines);
                 self.set_grab(false);
             }
@@ -3778,14 +5740,18 @@ impl Game {
                 // `MC|BOpen`: só abre com um livro escrito na mão.
                 let slot = 36 + self.hud.selected as usize;
                 if let Some(book) = self.inv.hotbar(self.hud.selected).filter(|b| b.id == crate::gui_special::WRITTEN_BOOK).cloned() {
+                    self.server_screen_replaces_chat();
                     self.inv.open_book(book, false, self.name.clone(), slot);
                     self.set_grab(false);
                 }
             }
-            E::UseBed { entity, .. } => {
-                // `handleUseBed` -> `trySleep`: o `GuiSleepMP` abre pelo laço de `tick_sleep`.
+            E::UseBed { entity, pos } => {
+                // `handleUseBed` -> `trySleep`: o `GuiSleepMP` abre pelo laço de `tick_sleep`; outro jogador deita na
+                // cama (`crate::cama`: é assim que o Murder do Mush mostra os cadáveres).
                 if Some(entity) == self.entities.own_id {
-                    self.sleeping = true;
+                    self.own_sleep(pos);
+                } else {
+                    self.entities.use_bed(entity, pos, &self.world);
                 }
             }
         }
@@ -3856,13 +5822,476 @@ impl Game {
         }
     }
 
-    /// `displayGuiScreen(new GuiDownloadTerrain)`: substitui o container ou o chat aberto, sem C0D.
+    /// Abre a busca de jogador do Mush Overlay (`abriu`: a tecla que abriu, ainda apertada). O nick da mira, se é
+    /// jogador da tab, já vem no campo.
+    fn abrir_busca_mush(&mut self, abriu: KeyCode) {
+        if self.mush_fonts.is_none() {
+            self.mush_fonts = crate::mush::MushFonts::load();
+        }
+        if self.mush_fonts.is_none() {
+            return;
+        }
+        let pre = self.target_entity.and_then(|(id, _)| self.entities.list.get(&id)).and_then(|e| match &e.kind {
+            crate::entities::Kind::Player { uuid, .. } => self.entities.players.get(uuid),
+            _ => None,
+        });
+        let pre = pre.map(|p| crate::mush::displayed_name(p.display_name.as_deref().map(crate::chat::to_plain).as_deref(), &p.name).to_string()).filter(|n| crate::mush::valid_name(n));
+        let Some(m) = self.mush.as_mut() else { return };
+        m.abrir_busca(pre.as_deref(), [crate::settings::winit_key(m.cfg.key), Some(abriu)]);
+        self.menu.show(crate::menu::Screen::MushBusca);
+        self.set_grab(false);
+    }
+
+    fn fechar_busca_mush(&mut self) {
+        if let Some(m) = self.mush.as_mut() {
+            m.fechar_busca();
+        }
+        if self.menu.screen == crate::menu::Screen::MushBusca {
+            self.menu.screen = crate::menu::Screen::None;
+            self.set_grab(true);
+        }
+    }
+
+    /// A busca e a tela andam juntas: outra tela por cima (morte, desconexão) fecha a busca, e a busca fechada pelo
+    /// overlay (saiu do mundo) fecha a tela.
+    fn conferir_busca_mush(&mut self) {
+        let aberta = self.mush.as_ref().is_some_and(|m| m.busca.is_some());
+        let tela = self.menu.screen == crate::menu::Screen::MushBusca;
+        if aberta != tela {
+            if tela {
+                self.fechar_busca_mush();
+            } else if let Some(m) = self.mush.as_mut() {
+                m.fechar_busca();
+            }
+        }
+    }
+
+    fn open_lz_menu(&mut self) {
+        if self.mush_fonts.is_none() {
+            self.mush_fonts = crate::mush::MushFonts::load();
+        }
+        if self.mush_fonts.is_none() {
+            return;
+        }
+        for m in crate::lzmenu::MODULES {
+            let key = icon_key(&mc_protocol::nbt::Slot { id: m.icon.0, count: 1, damage: m.icon.1, nbt: None, raw_nbt: Vec::new() });
+            if !self.icon_map.contains_key(&key) {
+                self.ensure_icon(key);
+            }
+        }
+        self.lz_menu = Some(crate::lzmenu::LzMenu::open(self.lz_menu_filter, self.lz_menu_section));
+        self.menu.show(crate::menu::Screen::LzModules);
+        self.set_grab(false);
+    }
+
+    fn close_lz_menu(&mut self) {
+        if let Some(mut m) = self.lz_menu.take() {
+            m.close_all();
+            self.lz_menu_filter = m.filter;
+            self.lz_menu_section = m.section;
+            self.reload_lz_from(&m.cfg);
+        }
+        self.hud.editing_huds = false;
+        self.menu.screen = crate::menu::Screen::None;
+        self.set_grab(true);
+    }
+
+    fn lz_menu_out(&mut self, out: crate::lzmenu::Out) {
+        use crate::lzmenu::Out;
+        match out {
+            Out::Close => self.close_lz_menu(),
+            Out::Config => {
+                if let Some(m) = self.lz_menu.take() {
+                    self.reload_lz_from(&m.cfg);
+                    self.lz_menu = Some(m);
+                }
+            }
+            Out::Game(opt, v) => {
+                self.set_game_opt(opt, v);
+                self.menu.settings.save();
+            }
+            Out::Key(desc, code) => self.set_lz_key(&desc, code),
+            Out::Preset(p) => self.lz_preset(p),
+            Out::Benchmark => {
+                // startBenchmark + displayGuiScreen(null).
+                let now = Instant::now();
+                self.bench = Some((now, Vec::new(), now));
+                if let Some(r) = &mut self.renderer {
+                    r.medir_gpu(false);
+                    r.medir_gpu(true);
+                }
+                self.bench_result = "Medindo... feche o menu e jogue normalmente por 15 s.".to_string();
+                self.close_lz_menu();
+            }
+            Out::GameOptions => self.menu.open(crate::menu::Screen::Options),
+            Out::Controls => self.menu.open(crate::menu::Screen::Controls),
+            // O `LzMenu` já gravou e devolveu `Config`; não chega aqui.
+            Out::Of(..) | Out::None => {}
+        }
+    }
+
+    /// Valor de uma opção de vídeo como o `GameSettings` (`getOptionFloatValue`/`getOptionOrdinalValue`).
+    fn game_opt(&self, opt: crate::lzopts::GameOpt) -> f64 {
+        use crate::lzopts::GameOpt::*;
+        let s = &self.menu.settings;
+        let b = |v: bool| if v { 1.0 } else { 0.0 };
+        match opt {
+            RenderDistance => s.render_distance as f64,
+            MaxFps => s.max_fps as f64,
+            VSync => b(s.enable_vsync),
+            Graphics => b(s.fancy_graphics),
+            Ao => s.ambient_occlusion as f64,
+            Clouds => s.clouds as f64,
+            Particles => s.particles as f64,
+            Shadows => b(s.entity_shadows),
+            Mipmap => s.mipmap_levels as f64,
+            Vbo => b(s.use_vbo),
+            Bobbing => b(s.view_bobbing),
+            HeldTooltips => b(s.held_item_tooltips),
+            AdvancedTooltips => b(s.advanced_item_tooltips),
+        }
+    }
+
+    fn set_game_opt(&mut self, opt: crate::lzopts::GameOpt, v: f64) {
+        use crate::lzopts::GameOpt::*;
+        let s = &mut self.menu.settings;
+        let (i, on) = (v.round() as i32, v >= 0.5);
+        match opt {
+            RenderDistance => s.render_distance = i.clamp(2, 16),
+            MaxFps => s.max_fps = i.clamp(10, 260),
+            VSync => s.enable_vsync = on,
+            Graphics => s.fancy_graphics = on,
+            Ao => s.ambient_occlusion = i.clamp(0, 2),
+            Clouds => s.clouds = i.clamp(0, 2),
+            Particles => s.particles = i.clamp(0, 2),
+            Shadows => s.entity_shadows = on,
+            Mipmap => s.mipmap_levels = i.clamp(0, 4),
+            Vbo => s.use_vbo = on,
+            Bobbing => s.view_bobbing = on,
+            HeldTooltips => s.held_item_tooltips = on,
+            AdvancedTooltips => s.advanced_item_tooltips = on,
+        }
+    }
+
+    /// `KeyBinding.setKeyCode` + `saveOptions`: a tecla vai para o options.txt (`key_<descrição>`).
+    fn set_lz_key(&mut self, desc: &str, code: i32) {
+        let k = format!("key_{desc}");
+        let s = &mut self.menu.settings;
+        match s.extra.iter_mut().find(|(n, _)| *n == k) {
+            Some(e) => e.1 = code.to_string(),
+            None => s.extra.push((k, code.to_string())),
+        }
+        s.save();
+        if desc == "key.lztweaks.config" {
+            self.lz_menu_key = code;
+        }
+        if let Some(m) = self.lz_menu.take() {
+            self.reload_lz_from(&m.cfg);
+            self.lz_menu = Some(m);
+        }
+    }
+
+    /// `Performance.preset` sem a parte do OptiFine.
+    fn lz_preset(&mut self, p: u8) {
+        use crate::lzopts::GameOpt::*;
+        let pick = |a: f64, b: f64, c: f64| match p {
+            0 => a,
+            1 => b,
+            _ => c,
+        };
+        for (o, v) in [
+            (RenderDistance, pick(4.0, 8.0, 12.0)),
+            (MaxFps, 260.0),
+            (VSync, 0.0),
+            (Graphics, pick(0.0, 0.0, 1.0)),
+            (Ao, pick(0.0, 1.0, 2.0)),
+            (Clouds, pick(0.0, 0.0, 2.0)),
+            (Particles, pick(2.0, 1.0, 0.0)),
+            (Shadows, pick(0.0, 0.0, 1.0)),
+            (Vbo, 1.0),
+            (Mipmap, pick(0.0, 2.0, 4.0)),
+        ] {
+            self.set_game_opt(o, v);
+        }
+        self.menu.settings.save();
+        if let Some(mut m) = self.lz_menu.take() {
+            for k in ["limitarSemFoco", "cullingOclusao", "cullingParticulas", "semChecagemGl"] {
+                m.cfg.set("lz_desempenho", k, "true");
+                let _ = crate::lzcfg::LzConfig::write_prop("lz_desempenho", k, 'B', "true");
+            }
+            self.lz_menu = Some(m);
+        }
+    }
+
+    /// `Performance.frame` / `finishBenchmark`: 15 s de tempos de quadro, com o tempo de GPU quando a placa mede.
+    fn bench_frame(&mut self) {
+        let Some((start, frames, last)) = &mut self.bench else { return };
+        let now = Instant::now();
+        frames.push(now.duration_since(*last).as_secs_f32() * 1000.0);
+        *last = now;
+        if now.duration_since(*start).as_secs_f32() < 15.0 {
+            return;
+        }
+        let f = std::mem::take(frames);
+        self.bench = None;
+        let gpu = self.renderer.as_ref().and_then(|r| r.gpu_resumo());
+        if self.stats.is_none() {
+            if let Some(r) = &mut self.renderer {
+                r.medir_gpu(false);
+            }
+        }
+        if f.len() < 10 {
+            self.bench_result = "Poucos quadros medidos.".to_string();
+            return;
+        }
+        let r = crate::rota::resumo(&f);
+        self.bench_result = format!("{:.0} FPS  •  quadro {:.1} ms, p99 {:.1}, pior {:.1}", 1000.0 / r.media, r.media, r.p99, r.pior);
+        if let Some(g) = gpu.filter(|g| !g.quadros.is_empty()) {
+            self.bench_result += &format!("  •  GPU {:.1} ms", crate::rota::resumo(&g.quadros).media);
+        }
+    }
+
+    /// Um tick da rota de benchmark: a câmera vai para a pose do trajeto (sem física) e a medição liga no começo.
+    fn tick_rota(&mut self) {
+        let pronto = self.world.dirty.is_empty() && self.mesh_in_flight == 0;
+        let Some(r) = &mut self.rota else { return };
+        let (pos, yaw, pitch, ev) = r.tick(pronto);
+        let p = &mut self.player;
+        // Longe da posição anterior (começo, pose fixa): sem interpolar do lugar antigo.
+        let pulo = (p.pos - pos).length() > 4.0;
+        p.set_position(pos);
+        p.vel = DVec3::ZERO;
+        (p.yaw, p.pitch) = (yaw, pitch);
+        if pulo {
+            p.teleport(pos, yaw, pitch);
+        }
+        if ev == crate::rota::Evento::Comecou {
+            // MINE_RS_ROTA_GPU=0: sem os timestamps, que na Intel esvaziam o pipeline a cada marca e baixam o FPS.
+            let gpu = std::env::var("MINE_RS_ROTA_GPU").map_or(true, |v| v != "0");
+            if let Some(rr) = &mut self.renderer {
+                rr.medir_gpu(false);
+                rr.medir_gpu(gpu);
+            }
+            println!("[rota] mundo {}; voando", if pronto { "pronto" } else { "incompleto" });
+        }
+    }
+
+    /// Fim da rota: grava o relatório (JSON) e imprime o resumo.
+    fn fim_da_rota(&mut self) {
+        let Some(r) = &self.rota else { return };
+        let gpu = self.renderer.as_ref().and_then(|rr| rr.gpu_resumo());
+        let adaptador = self.renderer.as_ref().map_or(String::new(), |rr| rr.adapter_name.clone());
+        let s = &self.menu.settings;
+        let opcoes = serde_json::json!({
+            "distancia": s.render_distance,
+            "fps_max": s.max_fps,
+            "graficos_fancy": s.fancy_graphics,
+            "mipmap": s.mipmap_levels,
+            "lod": self.far.active(),
+            "fora_da_tela": std::env::var_os("MINE_RS_FORA_DA_TELA").is_some(),
+        });
+        let (json, linha) = r.relatorio(gpu.as_ref(), &adaptador, opcoes);
+        println!("{linha}");
+        if let Some(path) = &r.saida {
+            if let Err(e) = std::fs::write(path, json) {
+                eprintln!("rota: não gravou {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// O que o menu do RSHIFT lê do jogo, atualizado no lugar (nada de mapa, lista ou texto novo por quadro). A
+    /// memória vem do /proc uma vez por segundo.
+    fn fill_lz_host(&mut self, h: &mut crate::lzmenu::Host) {
+        use crate::lzopts::GameOpt::*;
+        for o in [RenderDistance, MaxFps, VSync, Graphics, Ao, Clouds, Particles, Shadows, Mipmap, Vbo, Bobbing, HeldTooltips, AdvancedTooltips] {
+            let v = self.game_opt(o);
+            match h.game.get_mut(&o) {
+                Some(x) => *x = v,
+                None => {
+                    h.game.insert(o, v);
+                }
+            }
+        }
+        for (k, v) in &self.menu.settings.extra {
+            let (Some(k), Ok(v)) = (k.strip_prefix("key_"), v.trim().parse::<i32>()) else { continue };
+            match h.keys.get_mut(k) {
+                Some(x) => *x = v,
+                None => {
+                    h.keys.insert(k.to_string(), v);
+                }
+            }
+        }
+        h.fps = self.fps as i32;
+        if h.bench != self.bench_result {
+            h.bench.clone_from(&self.bench_result);
+        }
+        if self.lz_mem_at.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+            self.lz_mem_at = Some(Instant::now());
+            let rss = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4096 / 1_048_576;
+            h.mem.clear();
+            let _ = std::fmt::Write::write_fmt(&mut h.mem, format_args!("{rss} MB em uso pelo jogo"));
+        }
+        let labels = |id: &str| match crate::lzcfg::VANILLA_TARGETS.iter().position(|t| *t == id) {
+            Some(i) => crate::lzcfg::VANILLA_NAMES[i],
+            None => crate::lzmenu::MODULES.iter().find(|m| m.id == id).map_or("", |m| m.title),
+        };
+        h.huds.clear();
+        let hud = &self.hud;
+        h.huds.extend(hud.lz_bounds.iter().map(|(id, b, s)| crate::lzmenu::HudTarget { id, label: labels(id), b: *b, scale: *s, empty: !hud.vanilla_piece_shown(id) }));
+        h.mouse_down = self.gui_left_down;
+        h.in_world = self.spawned;
+    }
+
+    /// O vidro (menu e HUDs, TAB, placar) e o fundo dos nomes, na abertura e a cada mudança no menu.
+    fn apply_lz_glass(&mut self, lzc: &crate::lzcfg::LzConfig) {
+        self.lz_glass = glass_options(lzc);
+        self.hud.sidebar_glass = lzc.bool("lz_interface", crate::lzopts::GLASS_SIDEBAR, false);
+        self.hud.tab.glass = lzc.bool("lz_interface", crate::lzopts::GLASS_TAB, false);
+        self.hud.tab.ping_ms = lzc.present() && lzc.bool("mod_ping", "enabled", true) && lzc.bool("mod_ping", "tab", true);
+        self.entities.label_bg = crate::lzcfg::LabelBg::from(lzc);
+        // "Fundo dos nomes" ligado manda no fundo de todo nome de jogador (Nametags, o próprio nick e o ping acima).
+        if self.entities.label_bg.on {
+            let bg = self.entities.label_bg.players;
+            for st in [&mut self.entities.name_style, &mut self.entities.own_style, &mut self.entities.ping_style].into_iter().flatten() {
+                st.bg = bg;
+            }
+        }
+    }
+
+    /// `Config.sync` depois de uma mudança no menu: tudo o que vem do lztweaks.cfg é lido de novo; o estado em
+    /// uso (agachar alternado, zoom, perspectiva) continua.
+    fn reload_lz_from(&mut self, lzc: &crate::lzcfg::LzConfig) {
+        use crate::lzcfg::*;
+        let (cat, chave, padrao) = crate::menu::SAIR_CTRL_CFG;
+        if self.menu.sair_com_ctrl != lzc.bool(cat, chave, padrao) {
+            self.menu.sair_com_ctrl = !self.menu.sair_com_ctrl;
+            self.menu.reinit();
+        }
+        let ctm_before = self.visuals.connected_textures;
+        let leaves_before = self.visuals.fancy_leaves(self.menu.settings.fancy_graphics);
+        self.visuals = Visuals::load();
+        self.atmos.vis = self.visuals;
+        self.hud.vis = self.visuals;
+        self.camera.dynamic_fov = self.visuals.dynamic_fov;
+        self.camera.hurtcam = self.visuals.hurtcam;
+        self.particles.hidden = self.visuals.hidden_particles;
+        // Como o OptiFine (`refreshResources` ao mudar Texturas ligadas): as regras do CTM entram ou saem da tabela.
+        if self.visuals.connected_textures != ctm_before {
+            self.reload_resources();
+        } else if self.visuals.fancy_leaves(self.menu.settings.fancy_graphics) != leaves_before {
+            // Árvores: como a troca de Gráficos, folhas novas e todas as malhas de novo.
+            let mut table = (*self.table).clone();
+            table.set_fancy_leaves(self.visuals.fancy_leaves(self.menu.settings.fancy_graphics));
+            self.table = Arc::new(table);
+            self.world.mark_all_dirty();
+        }
+        self.inv_tweaks = InventoryTweaks::from(lzc);
+        self.inv.center = self.inv_tweaks.center;
+        self.aura = crate::aura::AuraCfg::from(lzc);
+        self.trilha = crate::aura::trilha::TrilhaCfg::from(lzc);
+        self.pet = crate::pets::PetCfg::from(lzc);
+        self.explosao = crate::explosao::ExplosaoCfg::from(lzc);
+        if !self.explosao.ligado {
+            self.explosao_fx.limpar();
+        }
+        self.buraco = crate::buraco_negro::BuracoCfg::from(lzc);
+        if !self.buraco.ligado {
+            self.buraco_fx.limpar();
+        }
+        self.abate = crate::abate::AbateCfg::from(lzc);
+        if !self.abate.ligado {
+            self.abate_fx.limpar(&mut self.entities.abate_palco);
+            self.entities.abate_soltar();
+        }
+        let mut lz = crate::lzmods::LzMods::from(lzc, &self.menu.settings);
+        lz.sneak = self.lz.sneak && lz.sneak_key > 0;
+        lz.perspective = self.lz.perspective.take();
+        lz.prev_view = self.lz.prev_view;
+        if lz.autogg.is_some() {
+            (lz.gg_at, lz.gg_last) = (self.lz.gg_at, self.lz.gg_last);
+        }
+        self.lz = lz;
+        self.entities.tnt_timer = lzc.bool("mod_tnttimer", "enabled", false);
+        self.entities.hit_strength = hit_strength(lzc);
+        if self.lz.item_lock_key == 0 {
+            self.inv.locked_hotbar.fill(false);
+        }
+        self.entities.name_style = NameStyle::from(lzc, "mod_nametags");
+        self.entities.own_style = NameStyle::from(lzc, "mod_ownnametag");
+        self.entities.ping_style = NameStyle::ping_above(lzc);
+        self.lz_huds = crate::lzhud::LzHuds::from(lzc);
+        self.apply_lz_glass(lzc);
+        self.hud.lz_scoreboard = ScoreboardHud::from(lzc);
+        self.hud.lz_potions = PotionHud::from(lzc);
+        self.hud.lz_vanilla = VanillaHud::from(lzc);
+        self.lz_perf(lzc);
+        self.hud.chat.lz = LzChat::from(lzc);
+        self.hud.chat_persist.cfg = crate::chat_persist::ChatPersistCfg::from(lzc);
+        let (mush_key, busca_key) = mush_keys(&self.menu.settings);
+        match (crate::mush::MushCfg::from(lzc, mush_key, busca_key), self.mush.as_mut()) {
+            (Some(cfg), Some(m)) => m.cfg = cfg,
+            (Some(cfg), None) => self.mush = Some(crate::mush::MushOverlay::new(cfg)),
+            (None, _) => self.mush = None,
+        }
+        let needs_font = self.lz_huds.needs_font() || self.hud.lz_scoreboard.as_ref().is_some_and(|m| !m.mc_font);
+        if needs_font && self.lz_font.is_none() {
+            self.lz_font = crate::lzhud::LzFont::load();
+        }
+        self.board_dirty = true;
+    }
+
+    /// `ClientScreen.drawScreen` dos menus do LzTweaks: as fontes do `Ui` no atlas e os ícones de item.
+    fn draw_lz_menu(&mut self, w: f32, h: f32, gui_scale: f32) {
+        let Some(mut menu) = self.lz_menu.take() else { return };
+        if let (Some(f), Some(r)) = (&mut self.mush_fonts, &mut self.renderer) {
+            for font in [&mut f.bold, &mut f.font, &mut f.small] {
+                if let Some((x, y, pw, ph, rgba)) = font.build(gui_scale.round().max(1.0) as u32, r.ui_scale(), r.ui_generation()) {
+                    r.write_ui_physical(x, y, pw, ph, &rgba);
+                }
+            }
+        }
+        self.fill_lz_host(menu.host_mut());
+        let mut out = crate::lzmenu::Out::None;
+        if let Some(fonts) = &self.mush_fonts {
+            let icons = &self.icon_map;
+            out = menu.draw(&mut self.ui, fonts, w, h, gui_scale, self.inv.mouse, |ui, (id, damage), x, y, size, a| {
+                let key = icon_key(&mc_protocol::nbt::Slot { id, count: 1, damage, nbt: None, raw_nbt: Vec::new() });
+                if let Some(slot) = icons.get(&key) {
+                    let (sx, sy) = mc_render::items::icon_origin(*slot);
+                    let px = mc_render::ui::ITEM_PX as f32;
+                    ui.sprite_alpha(x, y, size, size, sx as f32, sy as f32, px, px, ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | 0xFF_FFFF);
+                }
+            });
+        }
+        self.hud.editing_huds = menu.editing_huds();
+        self.lz_menu = Some(menu);
+        self.lz_menu_out(out);
+    }
+
+    /// `displayGuiScreen(new GuiDownloadTerrain)`: substitui o container ou o chat aberto, sem C0D. Com o Chat
+    /// persistente o chat fica aberto por cima da tela (`draw_chat_over_screen`) e com as teclas.
     fn download_terrain(&mut self) {
         self.inv.close_silently();
-        self.hud.close_chat();
+        self.chat_swap(crate::chat_persist::Swap::LoadTerrain);
         self.menu.show(crate::menu::Screen::DownloadTerrain);
         self.terrain_ticks = 0;
         self.set_grab(false);
+    }
+
+    /// Troca de tela do servidor com o chat talvez aberto (`Hud::chat_swap`). O `GuiSleepMP` também é um chat: se
+    /// ele fechou, o `tick_sleep` o abre de novo quando não houver tela (`runTick` com o jogador dormindo).
+    fn chat_swap(&mut self, t: crate::chat_persist::Swap) -> bool {
+        let open = self.hud.chat_swap(t);
+        if !open {
+            self.sleep_gui = false;
+        }
+        open
+    }
+
+    /// `displayGuiScreen(GuiContainer/GuiEditSign/GuiScreenBook)` vindo do servidor: a tela nova substitui o
+    /// `GuiChat` (`onGuiClosed`); o texto não enviado fica no rascunho do Chat persistente.
+    fn server_screen_replaces_chat(&mut self) {
+        self.chat_swap(crate::chat_persist::Swap::ServerScreen);
     }
 
     fn close_screen(&mut self) {
@@ -3940,10 +6369,101 @@ fn interactive_block(id: u16) -> bool {
     )
 }
 
-/// `ItemStack.isItemStackDamageable`: ferramentas, armas, armaduras, arco, vara, tesoura, isqueiro e cenoura na vara.
-fn damageable(id: i16) -> bool {
-    matches!(id, 256..=259 | 261 | 267..=279 | 283..=286 | 290..=294 | 298..=317 | 346 | 359 | 398)
+/// Texturas do céu do pacote atual: as `environment/*.png` (sol, lua, nuvens, céu do End, chuva e neve) e as
+/// camadas do `CustomSky` (`mcpatcher/sky`). Roda na criação do renderizador e a cada troca de pacote, como o
+/// `TextureManager.onResourceManagerReload` + `CustomSky.update` do Java.
+fn load_sky_textures(jar: &mut Jar, r: &mut Renderer) -> crate::custom_sky::CustomSky {
+    for (tex, path) in [
+        (SkyTex::Sun, "environment/sun"),
+        (SkyTex::Moon, "environment/moon_phases"),
+        (SkyTex::Clouds, "environment/clouds"),
+        (SkyTex::EndSky, "environment/end_sky"),
+        (SkyTex::Rain, "environment/rain"),
+        (SkyTex::Snow, "environment/snow"),
+    ] {
+        match jar.texture(path) {
+            Some(img) => r.set_sky_texture(tex, img.width(), img.height(), img.as_raw()),
+            None => eprintln!("textura {path} ausente no jar"),
+        }
+    }
+    r.clear_custom_sky_textures();
+    let (sky, images) = crate::custom_sky::CustomSky::load(jar);
+    let max = r.max_texture_dim();
+    for (i, img) in images.into_iter().enumerate() {
+        let img = fit_texture(img, max);
+        r.set_sky_texture(SkyTex::Custom(i as u8), img.width(), img.height(), img.as_raw());
+    }
+    sky
 }
+
+/// Reduz (mantendo a proporção) a imagem que passa do maior lado de textura da GPU.
+fn fit_texture(img: image::RgbaImage, max: u32) -> image::RgbaImage {
+    let side = img.width().max(img.height());
+    if side <= max || max == 0 {
+        return img;
+    }
+    let (w, h) = ((img.width() as u64 * max as u64 / side as u64).max(1) as u32, (img.height() as u64 * max as u64 / side as u64).max(1) as u32);
+    eprintln!("céu do pacote: textura {}x{} reduzida para {w}x{h} (limite da GPU {max})", img.width(), img.height());
+    image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+}
+
+/// `Item.onItemRightClick` dos arremessáveis, que gasta um da pilha no próprio cliente fora do criativo
+/// (`ItemSnowball`, `ItemEgg`, `ItemExpBottle`, `ItemPotion` de arremesso e `ItemEnderPearl`, que no criativo
+/// nem é atirada): o `sendUseItem` devolve true e vem o `resetEquippedProgress2`. Pendente: balde, frasco,
+/// barco e armadura, que dependem do mundo ou do inventário.
+fn throw_consumes_one(id: i16, damage: i16, creative: bool) -> bool {
+    !creative && (matches!(id, 332 | 344 | 368 | 384) || id == 373 && damage & SPLASH_POTION != 0)
+}
+
+/// Id do encantamento Inquebrável (`Enchantment.unbreaking`).
+const UNBREAKING: i32 = 34;
+
+/// Classe do item na mão para o desgaste: `ItemSword`, `ItemTool` (pá, picareta, machado) e `ItemShears`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wear {
+    Sword,
+    Tool,
+    Shears,
+}
+
+fn wear_kind(id: i16) -> Option<Wear> {
+    match id {
+        267 | 268 | 272 | 276 | 283 => Some(Wear::Sword),
+        256..=258 | 269..=271 | 273..=275 | 277..=279 | 284..=286 => Some(Wear::Tool),
+        359 => Some(Wear::Shears),
+        _ => None,
+    }
+}
+
+/// `Item.hitEntity`: espada 1, ferramenta 2, o resto (tesoura e enxada inclusive) nada.
+fn hit_wear(id: i16) -> i32 {
+    match wear_kind(id) {
+        Some(Wear::Sword) => 1,
+        Some(Wear::Tool) => 2,
+        _ => 0,
+    }
+}
+
+/// Blocos em que a tesoura se gasta (`ItemShears.onBlockDestroyed`): folhas, teia, mato, vinha, fio e lã.
+const SHEARS_BLOCKS: [u16; 7] = [18, 161, 30, 31, 106, 132, 35];
+
+/// `Item.onBlockDestroyed`: espada 2 e ferramenta 1 em bloco com dureza diferente de zero; tesoura 1 nos dela.
+fn block_wear(id: i16, block: u16) -> i32 {
+    let hard = interact::hardness(block) != 0.0;
+    match wear_kind(id) {
+        Some(Wear::Sword) if hard => 2,
+        Some(Wear::Tool) if hard => 1,
+        Some(Wear::Shears) if SHEARS_BLOCKS.contains(&block) => 1,
+        _ => 0,
+    }
+}
+
+/// Blocos cujo tile entity é um `IInventory` na 1.8.9: baú, baú com armadilha, fornalha (apagada e acesa),
+/// ejetor, liberador, funil, suporte de poções e sinalizador.
+const INVENTORY_BLOCKS: [u16; 9] = [54, 146, 61, 62, 23, 158, 154, 117, 138];
+
+/// Bit de `ItemPotion.isSplash` no dano da poção.
+const SPLASH_POTION: i16 = 0x4000;
 
 /// `Item.onItemUse` que devolve true num bloco (o servidor também recebe o C08 posicionado e não o do ar).
 /// Os condicionais seguem o bloco clicado; balde, comida, arco e espada devolvem false (vão para o C08 do ar).
@@ -3973,12 +6493,12 @@ impl Game {
     /// `Minecraft.runTick`: sem tela e dormindo abre o `GuiSleepMP`; ele fecha quando o jogador acorda.
     fn tick_sleep(&mut self) {
         if self.sleep_gui {
-            if !self.sleeping {
+            if !self.player.sleep.sleeping {
                 self.sleep_gui = false;
                 self.hud.close_chat();
                 self.set_grab(true);
             }
-        } else if self.sleeping && self.spawned && !self.menu.dead && self.menu.screen == crate::menu::Screen::None && !self.inv.is_open() && !self.hud.chat_open {
+        } else if self.player.sleep.sleeping && self.spawned && !self.menu.dead && self.menu.screen == crate::menu::Screen::None && !self.inv.is_open() && !self.hud.chat_open {
             self.sleep_gui = true;
             self.hud.open_chat("");
             self.set_grab(false);
@@ -3991,8 +6511,17 @@ impl Game {
         let own = self.entities.own_id.unwrap_or(0);
         self.send(serverbound::entity_action(own, 2, 0));
         if self.test.is_some() {
-            self.sleeping = false;
+            self.player.wake_up(&self.world, &self.table);
         }
+    }
+
+    /// `handleUseBed` do próprio jogador: o `trySleep` desmonta (`mountEntity(null)`) e deita na cama (ou no centro do
+    /// bloco, sem cama). A tela de dormir abre pelo `tick_sleep`.
+    fn own_sleep(&mut self, bed: (i32, i32, i32)) {
+        if let Some(own) = self.entities.own_id {
+            self.entities.mount(own, None, &mut self.player);
+        }
+        self.player.try_sleep(&self.world, bed);
     }
 
     /// `GuiSleepMP.keyTyped`: Esc acorda e Enter manda a mensagem sem fechar. Devolve se tratou a tecla.
@@ -4031,7 +6560,7 @@ impl Game {
     /// Tecla com o chat aberto (`GuiChat.keyTyped`).
     fn chat_key(&mut self, code: KeyCode, text: Option<&str>) {
         let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight) || self.ctrl_held;
-        let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.shift_held;
+        let shift = self.shift_held();
         let fx = self.hud.chat_key(&mut self.ui, code, text, ctrl, shift);
         self.apply_chat_effects(fx);
     }
@@ -4051,7 +6580,10 @@ impl Game {
                 ChatEffect::Send(msg, history) => self.send_chat_line(&msg, history),
                 ChatEffect::Close => {
                     self.hud.close_chat();
-                    self.set_grab(true);
+                    // Fechado por cima do GuiDownloadTerrain (Chat persistente): o cursor só prende com o mundo.
+                    if self.menu.screen == crate::menu::Screen::None {
+                        self.set_grab(true);
+                    }
                 }
                 ChatEffect::TabComplete(text) => {
                     // Mirando um bloco, vai a posição dele (`objectMouseOver`).
@@ -4073,9 +6605,106 @@ impl Game {
 
     /// Clique do botão `button` com o chat aberto.
     fn chat_click(&mut self, button: i32) {
-        let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.shift_held;
+        let shift = self.shift_held();
         let fx = self.hud.chat_click(&mut self.ui, button, shift);
         self.apply_chat_effects(fx);
+    }
+}
+
+/// O jogo como mundo do [`crate::controle::Controle`]: a mira, os blocos e o item vêm do estado do cliente; os
+/// efeitos são os do mundo do cliente (os pacotes do PlayerControllerMP o controle manda).
+impl crate::controle::Mundo for Game {
+    fn mira(&self) -> crate::controle::Mira {
+        use crate::controle::Mira;
+        match (self.target_entity, self.target) {
+            (Some((id, _)), _) => Mira::Entidade(id),
+            (None, Some(h)) => Mira::Bloco { pos: h.pos, face: h.face },
+            (None, None) => Mira::Nada,
+        }
+    }
+    fn atualizar_mira(&mut self) {
+        self.refresh_target();
+    }
+    fn bloco(&self, pos: crate::controle::Pos) -> u16 {
+        self.world.block(pos.0, pos.1, pos.2)
+    }
+    fn dureza(&self, estado: u16) -> f32 {
+        self.relative_hardness(estado)
+    }
+    fn item(&self) -> Option<mc_protocol::nbt::Slot> {
+        self.held()
+    }
+    fn slot(&self) -> u8 {
+        self.hud.selected
+    }
+    fn modo(&self) -> u8 {
+        self.hud.gamemode
+    }
+    fn na_borda(&self, pos: crate::controle::Pos) -> bool {
+        self.border.contains(pos.0, pos.2)
+    }
+    fn pode_quebrar(&self, pos: crate::controle::Pos) -> bool {
+        let block = self.world.block(pos.0, pos.1, pos.2) >> 4;
+        self.held().is_some_and(|h| crate::containers::tag_allows(&h, "CanDestroy", block))
+    }
+    fn usando(&self) -> bool {
+        self.player.is_using_item()
+    }
+    fn tela(&self) -> bool {
+        self.tela_aberta()
+    }
+    fn foco(&self) -> bool {
+        self.grabbed
+    }
+    fn enviar(&mut self, pacote: Vec<u8>) {
+        self.send(pacote);
+    }
+    fn balancar(&mut self) {
+        self.swing();
+    }
+    fn atacar(&mut self, id: i32) {
+        self.attack_target_entity_with_current_item(id);
+    }
+    fn quebrar(&mut self, pos: crate::controle::Pos, estado: u16) {
+        self.destroy_block(pos, estado);
+    }
+    fn apagar_fogo(&mut self, pos: crate::controle::Pos, face: u8) -> bool {
+        self.extinguish_fire(pos, face)
+    }
+    fn batida(&mut self, pos: crate::controle::Pos, face: u8) {
+        self.particles.setting = self.menu.settings.particles;
+        penv!(self, env, { self.particles.block_hit(&env, pos, face as usize) });
+    }
+    fn som_quebrando(&mut self, pos: crate::controle::Pos, estado: u16) {
+        if let Some(t) = crate::sound::block_sound(estado >> 4) {
+            let at = DVec3::new(pos.0 as f64 + 0.5, pos.1 as f64 + 0.5, pos.2 as f64 + 0.5);
+            self.sound.play(&t.step_sound(), (t.volume() + 1.0) / 8.0, t.frequency() * 0.5, at);
+        }
+    }
+    fn direito_no_bloco(&mut self, pos: crate::controle::Pos, face: u8) -> bool {
+        let Some(hit) = self.target.filter(|h| h.pos == pos && h.face == face) else { return false };
+        let held = self.held();
+        let sneaking = self.player.sneaking;
+        self.on_player_right_click(hit, held.as_ref(), sneaking)
+    }
+    fn direito_na_entidade(&mut self, id: i32) -> bool {
+        let at = self.target_entity.filter(|t| t.0 == id).map_or(DVec3::ZERO, |t| t.1);
+        let held = self.held();
+        let sneaking = self.player.sneaking;
+        self.right_click_entity(id, at, held.as_ref(), sneaking)
+    }
+    fn usar_item(&mut self, item: &mc_protocol::nbt::Slot) -> bool {
+        self.send_use_item(item)
+    }
+    fn reequipar(&mut self) {
+        self.first_person.reset_equipped();
+    }
+    fn meio(&mut self) {
+        self.middle_click_mouse();
+    }
+    fn parar_de_usar(&mut self) {
+        self.player.item_use = None;
+        self.use_slot = None;
     }
 }
 
@@ -4099,18 +6728,19 @@ impl ApplicationHandler for Game {
         match pollster::block_on(Renderer::new(window.clone(), &atlas, &ui_rgba)) {
             Ok(mut r) => {
                 println!("GPU: {}", r.adapter_name);
-                // environment/*.png do jar: sol, lua, nuvens, céu do End, chuva e neve.
-                for (tex, path) in [
-                    (SkyTex::Sun, "environment/sun"),
-                    (SkyTex::Moon, "environment/moon_phases"),
-                    (SkyTex::Clouds, "environment/clouds"),
-                    (SkyTex::EndSky, "environment/end_sky"),
-                    (SkyTex::Rain, "environment/rain"),
-                    (SkyTex::Snow, "environment/snow"),
-                ] {
-                    match self.jar.texture(path) {
-                        Some(img) => r.set_sky_texture(tex, img.width(), img.height(), img.as_raw()),
-                        None => eprintln!("textura {path} ausente no jar"),
+                r.cpu.ligado = self.prof.on;
+                self.atmos.custom_sky = load_sky_textures(&mut self.jar, &mut r);
+                // Shaderpack do OptiFine: só pela MINE_RS_SHADERPACK (testes); o botão das opções de vídeo saiu.
+                let pack = std::env::var_os("MINE_RS_SHADERPACK").map(std::path::PathBuf::from);
+                if let Some(p) = pack {
+                    match r.set_shaderpack(Some(&p), 0, crate::gen_block_names::BLOCK_NAMES) {
+                        Ok((name, errs)) => {
+                            println!("shaderpack: {name}");
+                            for e in errs {
+                                eprintln!("shaderpack: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("shaderpack: {e}"),
                     }
                 }
                 self.renderer = Some(r);
@@ -4137,10 +6767,20 @@ impl ApplicationHandler for Game {
                     r.resize(s.width, s.height);
                 }
             }
-            WindowEvent::Focused(false) => self.set_grab(false),
+            WindowEvent::Focused(f) => {
+                self.focused = f;
+                if !f {
+                    self.shift_keys = [false; 2];
+                    // O Ctrl solto fora da janela não chega: sem isso o "Sair com Ctrl" ficaria liberado sozinho.
+                    self.ctrl_held = false;
+                    self.keys.remove(&KeyCode::ControlLeft);
+                    self.keys.remove(&KeyCode::ControlRight);
+                    self.set_grab(false);
+                }
+            }
             WindowEvent::Occluded(o) => self.occluded = o,
             WindowEvent::CursorMoved { position, .. } => {
-                // Sem trava de verdade (X11) o cursor escondido volta ao centro antes de chegar à borda.
+                // Sem trava de verdade (X11, Windows) o cursor escondido volta ao centro antes de chegar à borda.
                 if self.grabbed && !self.captura.travado {
                     if let Some(w) = &self.window {
                         let size = w.inner_size();
@@ -4152,6 +6792,9 @@ impl ApplicationHandler for Game {
                 }
                 let s = self.gui_scale() as f64;
                 self.inv.mouse = ((position.x / s) as f32, (position.y / s) as f32);
+                if let Some(tela) = self.musica.as_mut() {
+                    tela.arrasta(self.inv.mouse);
+                }
                 self.menu.mouse_move(self.inv.mouse.0, self.inv.mouse.1);
                 let (pw, ph) = self.renderer.as_ref().map_or((1280, 720), |r| r.size());
                 // Mouse.getX/getY do LWJGL: origem embaixo à esquerda.
@@ -4170,16 +6813,62 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                // Soltar vale em qualquer tela: senão o botão solto com uma GUI aberta fica "preso" no jogo.
-                if !pressed {
+                // ClientHud.mouse: todo clique conta para o CPS.
+                if pressed {
                     match button {
-                        MouseButton::Left => self.left_down = false,
-                        MouseButton::Right => self.right_down = false,
+                        MouseButton::Left => self.lz_feat.click(true),
+                        MouseButton::Right => self.lz_feat.click(false),
                         _ => {}
                     }
                 }
+                // Botão esquerdo físico, para as telas que arrastam. As teclas do jogo ficam no `controle`.
+                if button == MouseButton::Left {
+                    self.gui_left_down = pressed;
+                }
                 if self.stats.is_some() {
                     println!("[debug] mouse {button:?} {state:?} capturado={} tela={}", self.grabbed, self.inv.is_open());
+                }
+                if self.menu.screen == crate::menu::Screen::LzModules {
+                    let b = match button {
+                        MouseButton::Left => 0,
+                        MouseButton::Right => 1,
+                        MouseButton::Middle => 2,
+                        MouseButton::Back => 3,
+                        MouseButton::Forward => 4,
+                        _ => return,
+                    };
+                    if let Some(mut tela) = self.musica.take() {
+                        let sai = if pressed { self.spot.com_estado(|e| tela.click(self.inv.mouse, b, e)) } else { tela.release() };
+                        self.musica = Some(tela);
+                        self.musica_sai(sai);
+                        return;
+                    }
+                    if pressed {
+                        let (w, h) = self.gui_size();
+                        let mouse = self.inv.mouse;
+                        let _ = (w, h);
+                        let out = match (self.lz_menu.as_mut(), self.mush_fonts.as_ref()) {
+                            (Some(m), Some(f)) => m.click(f, mouse, b),
+                            _ => crate::lzmenu::Out::Close,
+                        };
+                        self.lz_menu_out(out);
+                    } else if let Some(m) = self.lz_menu.as_mut() {
+                        m.release();
+                    }
+                    return;
+                }
+                if self.menu.screen == crate::menu::Screen::MushBusca {
+                    let b = match button {
+                        MouseButton::Left => 0,
+                        MouseButton::Right => 1,
+                        MouseButton::Middle => 2,
+                        _ => return,
+                    };
+                    let (mx, my) = self.inv.mouse;
+                    if pressed && self.mush.as_mut().is_none_or(|m| m.busca_clique(mx, my, b)) {
+                        self.fechar_busca_mush();
+                    }
+                    return;
                 }
                 if self.menu.screen != crate::menu::Screen::None {
                     let b = match button {
@@ -4189,6 +6878,7 @@ impl ApplicationHandler for Game {
                         _ => return,
                     };
                     if pressed {
+                        self.menu.ctrl = self.ctrl_down();
                         let a = self.menu.mouse_down(&mut self.ui, b);
                         self.menu_action(a, el);
                     } else if b == 0 {
@@ -4210,9 +6900,17 @@ impl ApplicationHandler for Game {
                         MouseButton::Left => 0,
                         MouseButton::Right => 1,
                         MouseButton::Middle => 2,
-                        _ => return,
+                        _ => {
+                            if pressed && self.inv_tweaks.mouse_hotbar {
+                                self.sync_inv_binds();
+                                let (gw, gh) = self.gui_size();
+                                self.inv.mouse_hotbar(lw, gw, gh);
+                                self.drain_inv();
+                            }
+                            return;
+                        }
                     };
-                    let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.shift_held;
+                    let shift = self.shift_held();
                     let (gw, gh) = self.gui_size();
                     if pressed {
                         self.inv.click(&mut self.ui, b, shift, gw, gh);
@@ -4241,6 +6939,11 @@ impl ApplicationHandler for Game {
                     }
                     return;
                 }
+                // Minecraft.runTick sem tela: KeyBinding.setKeyBindState(botão - 100, estado) e, no aperto, onTick (a fila
+                // que o runTick processa). As telas retornaram acima: com tela, os eventos não mexem nas teclas, e abrir
+                // a tela já soltou todas (unPressAllKeys). Um aperto sem o foco do jogo chama o setIngameFocus, que põe o
+                // leftClickCounter em 10000: esse clique não bate (o direito usa o item na hora).
+                // Espectador: o botão do meio vai para o menu de espectador (sem o KeyBinding.onTick).
                 // Com o mouse capturado no X11 o mesmo clique já veio do dispositivo (`device_event`).
                 if self.captura.botoes_do_dispositivo(self.grabbed) {
                     return;
@@ -4253,7 +6956,21 @@ impl ApplicationHandler for Game {
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
                 let step = if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { 0 };
-                if self.menu.screen != crate::menu::Screen::None {
+                if let (Some(tela), true) = (self.musica.as_mut(), self.menu.screen == crate::menu::Screen::LzModules) {
+                    if step != 0 {
+                        tela.wheel(step > 0);
+                    }
+                } else if self.menu.screen == crate::menu::Screen::LzModules {
+                    if let (Some(m), true) = (self.lz_menu.as_mut(), step != 0) {
+                        let out = m.wheel(step > 0);
+                        self.lz_menu_out(out);
+                    }
+                } else if self.menu.screen == crate::menu::Screen::MushBusca {
+                    let (mx, my) = self.inv.mouse;
+                    if let (Some(m), true) = (self.mush.as_mut(), step != 0) {
+                        m.busca_roda(mx, my, step);
+                    }
+                } else if self.menu.screen != crate::menu::Screen::None {
                     if step != 0 {
                         self.menu.wheel(step > 0);
                     }
@@ -4263,10 +6980,10 @@ impl ApplicationHandler for Game {
                     }
                 } else if self.hud.chat_open {
                     if step != 0 {
-                        let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.shift_held;
+                        let shift = self.shift_held();
                         self.hud.chat_wheel(step > 0, shift);
                     }
-                } else if self.grabbed && step != 0 {
+                } else if self.grabbed && step != 0 && !self.lz.wheel(step, self.zoom_down(), self.camera.fov_setting) {
                     self.select_slot((self.hud.selected as i32 - step).rem_euclid(9) as u8);
                 }
             }
@@ -4276,8 +6993,10 @@ impl ApplicationHandler for Game {
                     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                     crate::settings::learn_key(code, &event.key_without_modifiers());
                 }
-                if matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
-                    self.shift_held = event.state == ElementState::Pressed;
+                match code {
+                    KeyCode::ShiftLeft => self.shift_keys[0] = event.state == ElementState::Pressed,
+                    KeyCode::ShiftRight => self.shift_keys[1] = event.state == ElementState::Pressed,
+                    _ => {}
                 }
                 // GuiScreen.isCtrlKeyDown lê o teclado de verdade: o Ctrl apertado antes de abrir a tela também conta.
                 if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) {
@@ -4292,10 +7011,41 @@ impl ApplicationHandler for Game {
                     }
                     return;
                 }
+                if self.menu.screen == crate::menu::Screen::LzModules && self.musica.is_some() {
+                    if event.state == ElementState::Pressed {
+                        let sai = self.musica.as_mut().map_or(crate::spot_gui::Sai::Fechar, |t| t.key(code, event.text.as_deref()));
+                        self.musica_sai(sai);
+                    }
+                    return;
+                }
+                if self.menu.screen == crate::menu::Screen::LzModules {
+                    if event.state == ElementState::Pressed {
+                        let out = self.lz_menu.as_mut().map_or(crate::lzmenu::Out::Close, |m| m.key(code, event.text.as_deref()));
+                        self.lz_menu_out(out);
+                    }
+                    return;
+                }
+                if self.menu.screen == crate::menu::Screen::MushBusca {
+                    let (ctrl, shift) = (self.ctrl_down(), self.shift_held());
+                    let fechar = match event.state {
+                        ElementState::Pressed => self.mush.as_mut().is_none_or(|m| m.busca_tecla(code, event.text.as_deref(), event.repeat, ctrl, shift)),
+                        ElementState::Released => {
+                            if let Some(m) = self.mush.as_mut() {
+                                m.busca_soltar(code);
+                            }
+                            false
+                        }
+                    };
+                    if fechar {
+                        self.fechar_busca_mush();
+                    }
+                    return;
+                }
                 if self.menu.screen != crate::menu::Screen::None {
                     if event.state == ElementState::Pressed {
                         let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.ctrl_held;
-                        let a = self.menu.key(&mut self.ui, code, event.text.as_deref(), ctrl, self.shift_held);
+                        let shift = self.shift_held();
+                        let a = self.menu.key(&mut self.ui, code, event.text.as_deref(), ctrl, shift);
                         self.menu_action(a, el);
                     }
                     if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) {
@@ -4308,7 +7058,7 @@ impl ApplicationHandler for Game {
                         self.sync_inv_binds();
                         let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.ctrl_held;
                         let (gw, gh) = self.gui_size();
-                        let ev = KeyEvent { code, text: event.text.as_deref(), ctrl, shift: self.shift_held, repeat: event.repeat };
+                        let ev = KeyEvent { code, text: event.text.as_deref(), ctrl, shift: self.shift_held(), repeat: event.repeat };
                         self.inv.key(&mut self.ui, &ev, gw, gh);
                         self.drain_inv();
                     }
@@ -4321,6 +7071,7 @@ impl ApplicationHandler for Game {
                     if self.spawned {
                         self.menu.show(crate::menu::Screen::Pause);
                         self.set_grab(false);
+                        self.tela_pelo_jogador = true;
                     }
                     return;
                 }
@@ -4330,15 +7081,14 @@ impl ApplicationHandler for Game {
                             self.f3_combo(code);
                         }
                         if self.grabbed && self.spawned && !event.repeat {
-                            if self.is_bind("key.pickItem", code) {
-                                self.pick_presses += 1;
-                            }
+                            self.lz_key(crate::settings::lwjgl_code(code));
                         }
                         let chat = self.is_bind("key.chat", code);
                         let command = self.is_bind("key.command", code);
                         if self.spawned && !event.repeat && (chat || command) && self.menu.settings.chat_visibility != 2 {
                             self.hud.open_chat(if command && !chat { "/" } else { "" });
                             self.set_grab(false);
+                            self.tela_pelo_jogador = true;
                             return;
                         } else if self.is_bind("key.inventory", code) && self.spawned && !event.repeat {
                             // PlayerControllerMP.isRidingHorse: montado em cavalo (com ou sem sela) manda o C0B
@@ -4350,20 +7100,24 @@ impl ApplicationHandler for Game {
                                     self.inv.env = self.inv_env();
                                     self.inv.open_own();
                                     self.set_grab(false);
+                                    self.tela_pelo_jogador = true;
                                 }
                                 None => self.send(serverbound::entity_action(self.entities.own_id.unwrap_or(0), 6, 0)),
                             }
                             return;
                         } else if self.is_bind("key.drop", code) && self.spawned && !event.repeat && self.hud.gamemode != 3 {
                             // Um aperto, um item (o jogo não recebe a repetição do sistema); Ctrl solta a pilha.
-                            let status = if self.ctrl_held { 3 } else { 4 };
-                            // EntityPlayerSP.dropOneItem: só o C07, sem balançar o braço.
-                            self.send(serverbound::digging(status, (0, 0, 0), 0));
+                            if !self.inv.locked_hotbar[self.hud.selected as usize] {
+                                let status = if self.ctrl_held { 3 } else { 4 };
+                                self.send(serverbound::digging(status, (0, 0, 0), 0));
+                            }
                         } else if code == KeyCode::F1 && !event.repeat {
                             self.hide_gui = !self.hide_gui;
                         } else if self.is_bind("key.togglePerspective", code) && !event.repeat {
                             // gameSettings.keyBindTogglePerspective: a tecla dos Controles (F5 por padrão), não o F5 fixo.
                             self.camera.cycle();
+                            // Perspective Mod: a tecla do F5 desliga a câmera solta (sem voltar a visão).
+                            self.lz.perspective = None;
                         } else if code == KeyCode::F3 && !event.repeat {
                             // Minecraft.runTick (k == 61); o gráfico do profiler (Shift) não foi portado.
                             self.hud.show_debug = !self.hud.show_debug;
@@ -4382,6 +7136,11 @@ impl ApplicationHandler for Game {
                         }
                         if self.grabbed {
                             self.keys.insert(code);
+                            if !event.repeat {
+                                let c = crate::settings::lwjgl_code(code);
+                                self.controle.teclas.evento(c, true);
+                                self.diag_tecla(c, true);
+                            }
                         }
                     }
                     ElementState::Released => {
@@ -4389,6 +7148,9 @@ impl ApplicationHandler for Game {
                             self.hud.show_tab = false;
                         }
                         self.keys.remove(&code);
+                        let c = crate::settings::lwjgl_code(code);
+                        self.controle.teclas.evento(c, false);
+                        self.diag_tecla(c, false);
                     }
                 }
             }
@@ -4402,7 +7164,7 @@ impl ApplicationHandler for Game {
             // X11 com o mouse capturado: o botão vem do dispositivo e vale no lugar do evento da janela, que some
             // quando o cursor escondido está em cima de outra janela (`crate::captura`).
             let apertou = state == ElementState::Pressed;
-            let capturado = self.grabbed;
+            let capturado = self.grabbed && !self.tela_aberta();
             if let Some(lw) = self.captura.botao_cru(button, apertou, capturado) {
                 self.botao_do_jogo(lw, apertou);
             }
@@ -4412,9 +7174,16 @@ impl ApplicationHandler for Game {
             if self.grabbed {
                 // EntityRenderer.updateCameraAndRender: f = sens*0.6+0.2; f1 = f³*8; setAngles soma *0.15.
                 let s = &self.menu.settings;
-                let f = s.mouse_sensitivity * 0.6 + 0.2;
+                // O zoom do LzTweaks baixa a sensibilidade junto com o FOV.
+                let f = s.mouse_sensitivity * self.lz.sens_mul() * 0.6 + 0.2;
                 let f1 = f * f * f * 8.0;
                 let inv = if s.invert_mouse { -1.0 } else { 1.0 };
+                // PerspectiveMod.overrideMouse: o mouse gira só a câmera, sem inverter.
+                if let Some((y, p)) = &mut self.lz.perspective {
+                    *y += dx as f32 * f1 * 0.15;
+                    *p = (*p + dy as f32 * f1 * 0.15).clamp(-90.0, 90.0);
+                    return;
+                }
                 // Entity.setAngles: conta em double e anda o prevRotation junto, então a câmera interpolada já
                 // mostra o giro neste quadro (sem o atraso de até um tick).
                 let (f2, f3) = (dx as f32 * f1, dy as f32 * f1 * inv);
@@ -4438,8 +7207,9 @@ impl ApplicationHandler for Game {
             if let (Some(w), false) = (&self.window, self.occluded) {
                 w.request_redraw();
             }
-            // limitFramerate 260 = ilimitado; vsync fica com o Fifo.
-            let fps = self.menu.settings.max_fps;
+            // limitFramerate 260 = ilimitado; vsync fica com o Fifo. getLimitFramerate: 30 (ou o fpsMenus do LzTweaks)
+            // no menu sem mundo e o limite sem foco do LzTweaks (FrameCap).
+            let fps = self.perf.limit_framerate(self.menu.settings.max_fps.max(0) as u32, self.spawned, self.menu.screen != crate::menu::Screen::None, self.focused);
             let frame = if fps >= 260 { Duration::ZERO } else { Duration::from_nanos(1_000_000_000 / fps.max(10) as u64) };
             self.next_frame = now + frame;
         }
@@ -4451,6 +7221,45 @@ impl ApplicationHandler for Game {
 
 /// `Minecraft.runTick`: a tecla do inventário manda C16 OPEN_INVENTORY_ACHIEVEMENT antes do `GuiInventory`.
 /// Montado num cavalo o Java manda outro pacote (`sendHorseInventory`), então aqui não há C16.
+/// O que o Mush Overlay lê do jogo: a tab (com a textura assinada), o placar e o estado da tecla.
+#[allow(clippy::too_many_arguments)]
+fn mush_scene<'a>(ents: &'a crate::entities::Entities, board: &'a crate::hud::Scoreboard, server: &str, name: &'a str, keys: &HashSet<KeyCode>, key: i32, spawned: bool, no_screen: bool, mouse: (f32, f32)) -> crate::mush::Scene<'a> {
+    let tab = ents
+        .players
+        .iter()
+        .filter(|(u, p)| !p.is_npc(u.0))
+        .map(|(u, p)| crate::mush::TabEntry {
+            profile_name: &p.name,
+            display: p.display_name.as_deref().map(crate::chat::to_plain),
+            uuid: u.0,
+            spectator: p.gamemode == 3,
+            textures: p.properties.iter().find(|pp| pp.name == "textures").map(|pp| (pp.value.as_str(), pp.signature.as_deref())),
+        })
+        .collect();
+    crate::mush::Scene {
+        on_mush: server.to_lowercase().contains("mush"),
+        world: spawned,
+        no_screen,
+        key_down: crate::settings::winit_key(key).is_some_and(|k| keys.contains(&k)),
+        me: name,
+        my_uuid: ents.players.iter().find(|(_, p)| p.name == name).map(|(u, _)| u.0),
+        tab,
+        board,
+        mouse,
+    }
+}
+
+/// As teclas do Mush Overlay e da busca de jogador gravadas nos Controles (a da busca começa sem tecla).
+fn mush_keys(s: &crate::settings::Settings) -> (i32, i32) {
+    let key = |desc: &str, padrao: i32| s.extra.iter().find(|(k, _)| k.strip_prefix("key_") == Some(desc)).and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(padrao);
+    (key("key.lztweaks.mush", crate::lzopts::default_key("key.lztweaks.mush")), key("key.lztweaks.mushbusca", crate::lzopts::default_key("key.lztweaks.mushbusca")))
+}
+
+/// O item da cama (ícone do cabeçalho do Mush Overlay, `Ui.item("bed")`).
+fn bed_item() -> mc_protocol::nbt::Slot {
+    mc_protocol::nbt::Slot { id: 355, count: 1, damage: 0, nbt: None, raw_nbt: Vec::new() }
+}
+
 fn inventory_status(riding_horse: bool) -> Option<i32> {
     (!riding_horse).then_some(serverbound::STATUS_OPEN_INVENTORY_ACHIEVEMENT)
 }
@@ -4500,6 +7309,39 @@ mod tests {
             assert_eq!(p.parent().unwrap().file_name().unwrap(), "saves");
         }
     }
+
+    #[test]
+    fn textura_grande_demais_reduz_mantendo_a_proporcao() {
+        let img = image::RgbaImage::new(3072, 2048);
+        let small = fit_texture(img.clone(), 2048);
+        assert_eq!(small.dimensions(), (2048, 1365));
+        assert_eq!(fit_texture(img, 4096).dimensions(), (3072, 2048));
+    }
+
+    #[test]
+    fn desgaste_do_golpe_e_do_bloco_como_o_java() {
+        // hitEntity: espada 1, ferramenta 2, enxada/tesoura/bloco nada.
+        assert_eq!((hit_wear(276), hit_wear(278), hit_wear(279), hit_wear(290), hit_wear(359), hit_wear(1)), (1, 2, 2, 0, 0, 0));
+        // onBlockDestroyed: pedra (dureza 1,5) gasta espada 2 e picareta 1; tocha (dureza 0) não gasta.
+        assert_eq!((block_wear(276, 1), block_wear(278, 1), block_wear(278, 50)), (2, 1, 0));
+        // Tesoura: só folhas, teia, mato, vinha, fio e lã; na pedra, nada.
+        assert_eq!((block_wear(359, 18), block_wear(359, 35), block_wear(359, 1)), (1, 1, 0));
+    }
+
+    #[test]
+    fn arremessaveis_gastam_um_fora_do_criativo() {
+        for id in [332, 344, 368, 384] {
+            assert!(throw_consumes_one(id, 0, false), "{id}");
+            assert!(!throw_consumes_one(id, 0, true), "{id} no criativo");
+        }
+        // Poção: só a de arremesso; a de beber é usada até o fim (onItemUseFinish).
+        assert!(throw_consumes_one(373, 16421, false));
+        assert!(!throw_consumes_one(373, 8197, false));
+        // Espada, comida, arco e bloco não mudam a pilha no clique.
+        for id in [276, 297, 261, 1] {
+            assert!(!throw_consumes_one(id, 0, false), "{id}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4530,4 +7372,15 @@ mod previsao_tests {
         assert!(replaceable_material(78) && replaceable_material(9) && replaceable_material(0));
         assert!(!replaceable_material(1) && !replaceable_material(38));
     }
+}
+
+/// Opções do vidro líquido em `lz_interface` (Configurações › Interface do RSHIFT): ligado e as porcentagens.
+/// O nome de um módulo do RSHIFT pelo id (prévia dos HUDs vazios no editor).
+fn module_title(id: &str) -> &'static str {
+    crate::lzmenu::MODULES.iter().find(|m| m.id == id).map_or("HUD", |m| m.title)
+}
+
+fn glass_options(c: &crate::lzcfg::LzConfig) -> (bool, [f32; 4]) {
+    let pct = |k: &str| (c.int("lz_interface", k, 100).clamp(0, 200) as f32) / 100.0;
+    (c.bool("lz_interface", "vidro", true), [pct("vidroEspessura"), pct("vidroRefracao"), pct("vidroDesfoque"), pct("vidroBrilho")])
 }

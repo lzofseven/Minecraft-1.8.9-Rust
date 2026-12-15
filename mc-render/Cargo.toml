@@ -8,8 +8,10 @@ rust-version.workspace = true
 mc-world = { path = "../mc-world" }
 bytemuck.workspace = true
 glam.workspace = true
-wgpu.workspace = true
+wgpu = { workspace = true, features = ["naga-ir"] }
+naga = { version = "24", features = ["glsl-in"] }
 winit.workspace = true
 zip.workspace = true
 serde_json.workspace = true
 image.workspace = true
+pollster.workspace = true

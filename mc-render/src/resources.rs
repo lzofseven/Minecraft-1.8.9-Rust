@@ -386,8 +386,39 @@ impl Jar {
 
     /// `textures/...` sem o prefixo `assets/minecraft/` e sem `.png`.
     pub fn texture(&mut self, path: &str) -> Option<image::RgbaImage> {
-        let buf = self.bytes(&format!("assets/minecraft/textures/{path}.png"))?;
+        self.png(&format!("assets/minecraft/textures/{path}.png"))
+    }
+
+    pub fn png(&mut self, path: &str) -> Option<image::RgbaImage> {
+        let buf = self.bytes(path)?;
         Some(image::load_from_memory_with_format(&buf, image::ImageFormat::Png).ok()?.to_rgba8())
+    }
+
+    pub fn pack_files(&self, prefix: &str, suffix: &str) -> Vec<String> {
+        fn walk(root: &Path, dir: &Path, suffix: &str, out: &mut std::collections::BTreeSet<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_dir() {
+                    walk(root, &entry.path(), suffix, out);
+                } else if kind.is_file() && entry.file_name().to_string_lossy().ends_with(suffix) {
+                    if let Ok(path) = entry.path().strip_prefix(root) {
+                        out.insert(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let stack = self.lock();
+        let mut files = std::collections::BTreeSet::new();
+        let folder = format!("{prefix}/");
+        for layer in &stack.layers {
+            let Layer::Pack(pack) = layer else { continue };
+            match &pack.src {
+                Source::Zip(zip) => files.extend(zip.file_names().filter(|p| p.starts_with(&folder) && p.ends_with(suffix)).map(str::to_string)),
+                Source::Dir(root) => walk(root, &root.join(prefix), suffix, &mut files),
+            }
+        }
+        files.into_iter().collect()
     }
 
     /// Troca os pacotes acima do padrão (`Minecraft.refreshResources`): `paths` de baixo para cima.

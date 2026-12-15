@@ -28,6 +28,9 @@ struct Globals {
     lod: vec4<f32>,
     // Colunas desenhadas pelo terreno de perto, numa grade 65 x 65 em volta de `lod.xy` (bit z * 65 + x).
     near_mask: array<vec4<u32>, 34>,
+    // Luz pontual de uma explosão (mod Explosões): xyz = centro, w = raio (0 = nenhuma); rgb = cor x força.
+    luz_pos: vec4<f32>,
+    luz_cor: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var tex: texture_2d<f32>;
@@ -99,7 +102,12 @@ fn shade(i: VsOut) -> vec4<f32> {
 
 fn shade_texel(i: VsOut, t: vec4<f32>) -> vec4<f32> {
     // lerp(textura x cor, cor da tinta, a) x luz: a luz já está em `color` e em `ov`.
-    let c = vec4<f32>(t.rgb * i.color.rgb * (1.0 - i.ov.a) + i.ov.rgb, t.a * i.color.a);
+    var c = vec4<f32>(t.rgb * i.color.rgb * (1.0 - i.ov.a) + i.ov.rgb, t.a * i.color.a);
+    // Clarão da explosão: soma luz à textura, caindo com o quadrado da distância até sumir no raio.
+    if (g.luz_pos.w > 0.0) {
+        let k = max(1.0 - length(i.wpos - g.luz_pos.xyz) / g.luz_pos.w, 0.0);
+        c = vec4<f32>(c.rgb + t.rgb * g.luz_cor.rgb * (k * k), c.a);
+    }
     // GL_NV_fog_distance (radial): distância 3D até o olho.
     return vec4<f32>(fog_mix(c.rgb, length(i.wpos - g.camera.xyz), g.fog, g.fog_color.rgb), c.a);
 }
@@ -184,6 +192,37 @@ fn fs_translucent(i: VsOut) -> @location(0) vec4<f32> {
     return shade(i);
 }
 
+// Transparência pontilhada (bit DITHER do id da textura): o limiar de Bayer 4x4 do pixel da tela, em (0, 1).
+// A cobertura 1 passa em todos os pixels (o maior limiar é 15,5/16) e a cobertura 0 em nenhum.
+fn bayer4(p: vec2<f32>) -> f32 {
+    var m = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    let x = u32(p.x) % 4u;
+    let y = u32(p.y) % 4u;
+    return (m[y * 4u + x] + 0.5) / 16.0;
+}
+
+// O recorte das entidades (fs_cutout) com o pontilhado: o alfa da cor do vértice é a cobertura, não entra no recorte.
+@fragment
+fn fs_cutout_dither(i: VsOut) -> @location(0) vec4<f32> {
+    let t = textureSample(tex, samp, i.uv);
+    let c = shade_texel(i, t);
+    if (t.a < 0.1 || i.color.a <= bayer4(i.clip.xy)) {
+        discard;
+    }
+    return vec4<f32>(c.rgb, 1.0);
+}
+
+// As peças translúcidas (vidro) com o pontilhado: a mistura usa só o alfa da textura.
+@fragment
+fn fs_translucent_dither(i: VsOut) -> @location(0) vec4<f32> {
+    let t = textureSample(tex, samp, i.uv);
+    let c = shade_texel(i, t);
+    if (i.color.a <= bayer4(i.clip.xy)) {
+        discard;
+    }
+    return vec4<f32>(c.rgb, t.a);
+}
+
 // Geometria do céu/nuvens/chuva: posições relativas ao olho, uma matriz por desenho.
 struct Obj {
     mvp: mat4x4<f32>,
@@ -206,6 +245,8 @@ struct SkyOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) rel: vec3<f32>,
+    /// Profundidade na direção da câmera (`-z` da vista = `w` da projeção perspectiva).
+    @location(3) depth: f32,
 };
 
 @vertex
@@ -215,16 +256,20 @@ fn vs_skygeo(v: SkyIn) -> SkyOut {
     o.uv = v.uv;
     o.color = v.color * obj.color;
     o.rel = (obj.model * vec4<f32>(v.pos, 1.0)).xyz;
+    o.depth = o.clip.w;
     return o;
 }
 
 @fragment
 fn fs_skygeo(i: SkyOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, i.uv) * i.color;
-    if (obj.flags.x > 0.5 && c.a < 0.1) {
+    // alphaFunc(GL_GREATER, 0.1): passa só o que está acima de 0,1.
+    if (obj.flags.x > 0.5 && c.a <= 0.1) {
         discard;
     }
-    return vec4<f32>(fog_mix(c.rgb, length(i.rel), obj.fog, g.fog_color.rgb), c.a);
+    // flags.y: névoa radial (fancy); senão a do plano do olho, como o GL sem NV_fog_distance.
+    let dist = select(i.depth, length(i.rel), obj.flags.y > 0.5);
+    return vec4<f32>(fog_mix(c.rgb, dist, obj.fog, g.fog_color.rgb), c.a);
 }
 
 struct UiIn {
@@ -265,14 +310,27 @@ fn fs_ui(i: UiOut) -> @location(0) vec4<f32> {
     return c;
 }
 
+struct OverlayOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
 @vertex
-fn vs_overlay(@location(0) pos: vec2<f32>) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(pos, 0.0, 1.0);
+fn vs_overlay(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> OverlayOut {
+    var o: OverlayOut;
+    o.clip = vec4<f32>(pos, 0.0, 1.0);
+    o.uv = uv;
+    return o;
 }
 
+// Mira do `gui/icons` (`GuiIngame`): `enableAlpha` (GL_GREATER 0,1) e a cor da textura, que o blend inverte.
 @fragment
-fn fs_overlay() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 1.0, 1.0, 1.0);
+fn fs_overlay(i: OverlayOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv);
+    if (c.a <= 0.1) {
+        discard;
+    }
+    return vec4<f32>(c.rgb, 1.0);
 }
 "#;
 
@@ -321,13 +379,16 @@ pub struct Sky {
     pub fog_world: [f32; 4],
     /// Neblina do céu (`setupFog(-1)`).
     pub fog_sky: [f32; 4],
+    /// Distância da névoa do céu, nuvens e chuva: radial (`NV_EYE_RADIAL`, só a névoa fancy do OptiFine) ou a do
+    /// plano do olho (padrão do GL: a profundidade na direção da câmera, o degradê reto no horizonte).
+    pub fog_radial: bool,
     /// `EntityRenderer.lightmapColors`: índice = céu * 16 + bloco.
     pub lightmap: [[u8; 3]; 256],
 }
 
 impl Default for Sky {
     fn default() -> Self {
-        Self { fog_color: [0.0; 3], fog_world: [0.0, 1.0, 0.0, 0.0], fog_sky: [0.0, 1.0, 0.0, 0.0], lightmap: [[255; 3]; 256] }
+        Self { fog_color: [0.0; 3], fog_world: [0.0, 1.0, 0.0, 0.0], fog_sky: [0.0, 1.0, 0.0, 0.0], fog_radial: false, lightmap: [[255; 3]; 256] }
     }
 }
 
@@ -369,9 +430,13 @@ pub struct Frame<'a> {
     pub additive: &'a [DrawItem],
     /// Rótulos de nome: fundo e texto fraco sem teste de profundidade (`disableDepth`), depois de tudo do mundo.
     pub overlay: &'a [DrawItem],
+    /// Rótulos de nome: o texto claro com profundidade, depois de `overlay` (o fundo fica atrás das letras).
+    pub labels: &'a [DrawItem],
     /// Itens de `models` (o próprio jogador em terceira pessoa) cuja parte opaca é desenhada de novo depois de
     /// `overlay`: o corpo cobre os textos sem profundidade que estão atrás dele (hologramas e nomes).
     pub front: std::ops::Range<usize>,
+    /// Quantos itens do começo de `overlay` ficam atrás de `front` (o corpo os cobre); o resto vai por cima dele.
+    pub overlay_far: usize,
     /// Partículas (`EffectRenderer`) por instância, na ordem: `translucent` = camada sem escrita de profundidade.
     pub particles: &'a crate::ParticleBatch,
     pub ui: &'a UiBatch,
@@ -381,8 +446,28 @@ pub struct Frame<'a> {
     pub gui_models: Option<&'a GuiModels>,
     /// Seções que a câmera alcança (`culling`); `None` desenha todas que passam no frustum e no alcance.
     pub visible: Option<&'a crate::SectionSet>,
+    /// Retrovisor do LzTweaks na tela (a imagem do último `render_mirror`).
+    pub rear_view: Option<crate::rearview::RearDraw>,
+    /// Estado do jogo para os uniforms do shaderpack (só usado com um pack ligado).
+    pub shader: Option<&'a crate::shaderpack::ShaderInputs>,
+    /// Blur do LzTweaks: raio em pixels da janela do desfoque do mundo antes da GUI (0 = nenhum).
+    pub blur: f32,
     /// Opção "Distância LOD": com ela, o terreno de perto desenha as colunas da máscara e o de longe o resto.
     pub far: Option<&'a FarFrame>,
+    /// Clarão de uma explosão (mod Explosões) iluminando o terreno, as entidades e as partículas comuns.
+    pub luz: Option<LuzPontual>,
+    /// Buracos negros (mod Buraco negro) entortando o mundo na tela; vazio = o passe não roda.
+    pub lentes: &'a [crate::lente::Lente],
+    /// Animações de abate do LzTweaks (vidro, poeira, glitch, supernova): desenhadas antes da mão.
+    pub abate: Option<&'a crate::abate::AbateLote>,
+}
+
+/// Luz pontual do quadro: some no `raio` (blocos), com a `cor` já vezes a força.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LuzPontual {
+    pub pos: [f32; 3],
+    pub raio: f32,
+    pub cor: [f32; 3],
 }
 
 /// Terreno de longe no quadro.
@@ -427,6 +512,7 @@ struct FarTile {
     max: Vec3,
 }
 
+
 /// Geometria 3D desenhada no meio da GUI: entre os índices `0..at` e `at..` do `UiBatch`, com a própria
 /// projeção (`proj`), profundidade limpa e, se houver, um `glViewport` em pixels da janela (x, y, w, h,
 /// com y a partir de cima).
@@ -448,6 +534,8 @@ struct Globals {
     lightmap: [[f32; 4]; 256],
     lod: [f32; 4],
     near_mask: [[u32; 4]; 34],
+    luz_pos: [f32; 4],
+    luz_cor: [f32; 4],
 }
 
 /// Uniforme por desenho do céu (um slot de 256 bytes cada).
@@ -466,13 +554,31 @@ const OBJ_SLOTS: usize = 64;
 
 /// Bit do id de textura personalizada que pede mistura aditiva (`mc-client::mobs::ADDITIVE`).
 pub const ADDITIVE: u32 = 1 << 30;
+/// Bit do id de textura personalizada que pede transparência pontilhada (dithering): o alfa da cor do vértice é a
+/// cobertura (255 = inteiro, 0 = some) e a matriz de Bayer 4x4 decide, pixel a pixel da tela, quem aparece. Não é
+/// mistura: o pixel que aparece é opaco e escreve profundidade como qualquer peça. Os passes sem a versão
+/// pontilhada (shaderpack) ignoram o bit e tratam o alfa como alfa comum.
+pub const DITHER: u32 = 1 << 29;
+
+fn is_dither(t: Tex) -> bool {
+    matches!(t, Tex::Custom(id) if id & DITHER != 0)
+}
+
+/// Amostragem de uma textura personalizada.
+#[derive(Clone, Copy)]
+enum Filtro {
+    Nearest,
+    NearestClamp,
+    LinearClamp,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SkyKey {
-    blend: u8,
+    blend: SkyBlend,
     depth_test: bool,
     depth_write: bool,
     color_write: bool,
+    cull: bool,
 }
 
 /// Uma camada de uma seção nos buffers grandes (`arena`).
@@ -480,6 +586,8 @@ struct SkyKey {
 struct Part {
     v: crate::arena::Slice,
     i: crate::arena::Slice,
+    /// Grupos por direção das faces (`mc_world::faces`): o desenho pula os de costas para o olho.
+    faces: Option<mc_world::faces::Faces>,
 }
 
 /// Camadas da seção: SOLID, CUTOUT_MIPPED, CUTOUT e TRANSLUCENT.
@@ -493,6 +601,15 @@ struct SectionGpu {
 /// `DrawIndexedIndirectArgs`: contagem, instâncias, primeiro índice, vértice base, primeira instância.
 fn draw_args(p: &Part) -> [u32; 5] {
     [p.i.len, 1, p.i.start, p.v.start, 0]
+}
+
+/// Os desenhos de uma parte só com os grupos de faces que podem estar de frente para `olho` (o
+/// `ModelQuadFacing` do Sodium); sem grupos ou sem olho, a parte inteira.
+fn draw_args_olho(p: &Part, olho: Option<[f32; 3]>, out: &mut Vec<[u32; 5]>) {
+    match (&p.faces, olho) {
+        (Some(f), Some(olho)) => f.faixas(olho, |a, n| out.push([n, 1, p.i.start + a, p.v.start, 0])),
+        _ => out.push(draw_args(p)),
+    }
 }
 
 /// Intervalo de uma geometria do quadro dentro do lote: índices a partir de `first`, vértices somados a `base`.
@@ -574,8 +691,8 @@ impl Regiao {
     }
 }
 
-/// Onde cada geometria dinâmica do quadro caiu no `GeoBuf`. É local de `render`, nunca estado do
-/// `Renderer`.
+/// Onde cada geometria dinâmica do quadro caiu no `GeoBuf`. É local de `render` (o retrovisor reentra nele e
+/// escreve a própria geometria), nunca estado do `Renderer`.
 #[derive(Clone, Copy, Default)]
 struct GeoQuadro {
     sky: Regiao,
@@ -714,6 +831,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
+    depth_tex: wgpu::Texture,
     cutout: wgpu::RenderPipeline,
     solid_blocks: wgpu::RenderPipeline,
     cutout_blocks: wgpu::RenderPipeline,
@@ -722,6 +840,9 @@ pub struct Renderer {
     translucent: wgpu::RenderPipeline,
     /// `blendFunc(1, 1)` das camadas de brilho (olhos, carga do creeper); id de textura com o bit `ADDITIVE`.
     additive: wgpu::RenderPipeline,
+    /// As versões pontilhadas de `cutout` e `translucent`; id de textura com o bit `DITHER`.
+    cutout_dither: wgpu::RenderPipeline,
+    translucent_dither: wgpu::RenderPipeline,
     particles: crate::particle_pass::ParticlePass,
     particle_nodepth: wgpu::RenderPipeline,
     label_nodepth: wgpu::RenderPipeline,
@@ -729,6 +850,19 @@ pub struct Renderer {
     additive_alpha: wgpu::RenderPipeline,
     ui_pipeline: wgpu::RenderPipeline,
     ui_vignette: wgpu::RenderPipeline,
+    /// Vidro líquido da GUI dos mods (`crate::glass`) e se a superfície pode ser copiada (sem isso, sem vidro).
+    glass: crate::glass::GlassFx,
+    /// Blur do LzTweaks atrás das telas (`crate::blur`).
+    blur: crate::blur::BlurFx,
+    /// Lente gravitacional do mod Buraco negro (passe de tela antes da mão).
+    lente: crate::lente::LenteFx,
+    abate: crate::abate::AbateFx,
+    /// Regiões do glitch do quadro já projetadas (reaproveitado entre quadros).
+    abate_telas: Vec<crate::abate::TelaPx>,
+    /// Retrovisor do LzTweaks (`crate::rearview`) e se o quadro em curso é o dele.
+    rear: crate::rearview::RearView,
+    mirror_pass: bool,
+    can_copy: bool,
     overlay: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     hand_globals: wgpu::Buffer,
@@ -736,6 +870,8 @@ pub struct Renderer {
     bgl: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
     nearest_clamp: wgpu::Sampler,
+    /// Filtro linear com a borda presa: sprites suaves feitos pelo cliente (`create_texture_smooth`).
+    linear_clamp: wgpu::Sampler,
     mipmapped: wgpu::Sampler,
     /// Lado de cada tile do atlas de blocos (16 no jogo padrão).
     atlas_tile: u32,
@@ -750,13 +886,19 @@ pub struct Renderer {
     ui_tex: wgpu::Texture,
     ui_format: wgpu::TextureFormat,
     ui_bg: wgpu::BindGroup,
+    /// O atlas da GUI com os globais da mão (traços brancos na passada da mão: os eixos do F3).
+    ui_hand_bg: wgpu::BindGroup,
     custom: HashMap<u32, CustomTex>,
     next_custom: u32,
     crosshair: wgpu::Buffer,
+    /// Tamanho da tela e escala da GUI com que o `crosshair` foi gravado.
+    crosshair_for: (u32, u32, u32),
     shader: wgpu::ShaderModule,
     sky_layout: wgpu::PipelineLayout,
     sky_pipes: HashMap<SkyKey, wgpu::RenderPipeline>,
     sky_bgs: HashMap<SkyTex, wgpu::BindGroup>,
+    /// Texturas do céu para os gbuffers do shaderpack.
+    sky_views: HashMap<SkyTex, wgpu::TextureView>,
     repeat: wgpu::Sampler,
     obj_buf: wgpu::Buffer,
     obj_bg: wgpu::BindGroup,
@@ -764,7 +906,7 @@ pub struct Renderer {
     geo_buf: GeoBuf,
     mesh_lote: Lote,
     sky_lote: Vec<SkyVertex>,
-    sections: HashMap<(i32, i32, i32), SectionGpu>,
+    sections: mc_world::Mapa<(i32, i32, i32), SectionGpu>,
     far_tiles: HashMap<(i32, i32), FarTile>,
     far_blocks: wgpu::RenderPipeline,
     far_water_blocks: wgpu::RenderPipeline,
@@ -782,10 +924,111 @@ pub struct Renderer {
     /// Seções com malha desenhadas no último quadro (o `C:` do F3).
     pub drawn_sections: std::cell::Cell<usize>,
     present_modes: Vec<wgpu::PresentMode>,
+    /// Shaderpack ligado (`crate::shaderpack`): o mundo vai para `scene` e o pack desenha na tela.
+    shaderpack: Option<crate::shaderpack::PostGpu>,
+    /// O pack foi desligado por erro do wgpu (o cliente refaz as malhas e mostra no log).
+    pub shaderpack_failed: bool,
+    /// `Features::RG11B10UFLOAT_RENDERABLE` (formato R11F_G11F_B10F dos packs).
+    rg11b10: bool,
+    /// Tempo de GPU por etapa (`crate::gpu_tempo`); `None` sem timestamps dentro dos passes (GL).
+    gpu: Option<crate::gpu_tempo::GpuTempo>,
+    /// Tempo de CPU por etapa do `render` (`crate::cpu_tempo`), ligado pelo jogo quando mede.
+    pub cpu: crate::cpu_tempo::CpuTempo,
+    /// Texturas animadas que mudaram desde o último quadro, enviadas juntas no começo do próximo.
+    anim: AnimUpload,
 }
 
-fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
-    device
+/// Uma região de `AnimUpload::dados` copiada para um nível do atlas de blocos.
+struct AnimCopia {
+    offset: u64,
+    /// Bytes por linha no buffer (múltiplo de `COPY_BYTES_PER_ROW_ALIGNMENT`).
+    row: u32,
+    level: u32,
+    x: u32,
+    y: u32,
+    size: u32,
+}
+
+/// `TextureUtil.uploadTextureMipmap` das texturas animadas, em lote: os níveis de todos os tiles que mudaram vão
+/// para um buffer só e viram cópias no começo do quadro. Um `write_texture` por nível criava um buffer de envio
+/// para cada um (~130 por tick com um pacote 32x e mipmaps).
+#[derive(Default)]
+struct AnimUpload {
+    buf: Option<wgpu::Buffer>,
+    dados: Vec<u8>,
+    /// (tile, primeira cópia dele em `copias`).
+    tiles: Vec<(u16, usize)>,
+    copias: Vec<AnimCopia>,
+}
+
+impl AnimUpload {
+    /// Guarda os níveis de `tile`. O mesmo tile duas vezes antes do quadro (dois ticks) fica só com a última imagem.
+    /// Níveis que o atlas não tem (`levels_atlas`) ou com tamanho errado são ignorados.
+    fn gravar(&mut self, tile: u16, levels: &[Vec<u8>], atlas_tile: u32, levels_atlas: u32) {
+        if levels.is_empty() {
+            return;
+        }
+        let first = match self.tiles.iter().find(|t| t.0 == tile) {
+            Some(&(_, first)) => first,
+            None => {
+                let first = self.copias.len();
+                self.tiles.push((tile, first));
+                for level in 0..(levels.len() as u32).min(levels_atlas) {
+                    let (x, y, size) = crate::anim::tile_rect(tile, level, atlas_tile);
+                    let row = (4 * size).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+                    let offset = self.dados.len() as u64;
+                    self.dados.resize(self.dados.len() + (row * size) as usize, 0);
+                    self.copias.push(AnimCopia { offset, row, level, x, y, size });
+                }
+                first
+            }
+        };
+        let end = self.tiles.iter().find(|t| t.1 > first).map_or(self.copias.len(), |t| t.1);
+        for (c, rgba) in self.copias[first..end].iter().zip(levels) {
+            let line = (4 * c.size) as usize;
+            if rgba.len() < line * c.size as usize {
+                continue;
+            }
+            for (r, src) in rgba.chunks_exact(line).take(c.size as usize).enumerate() {
+                let at = c.offset as usize + r * c.row as usize;
+                self.dados[at..at + line].copy_from_slice(src);
+            }
+        }
+    }
+
+    /// Um `write_buffer` e as cópias para o atlas, no começo do encoder do quadro (antes de qualquer desenho).
+    fn enviar(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, atlas: &wgpu::Texture) {
+        if self.copias.is_empty() {
+            return;
+        }
+        let need = self.dados.len() as u64;
+        if self.buf.as_ref().is_none_or(|b| b.size() < need) {
+            self.buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("texturas animadas"),
+                size: need.next_power_of_two(),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buf = self.buf.as_ref().unwrap();
+        queue.write_buffer(buf, 0, &self.dados);
+        for c in &self.copias {
+            enc.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: c.offset, bytes_per_row: Some(c.row), rows_per_image: Some(c.size) } },
+                wgpu::TexelCopyTextureInfo { texture: atlas, mip_level: c.level, origin: wgpu::Origin3d { x: c.x, y: c.y, z: 0 }, aspect: wgpu::TextureAspect::All },
+                wgpu::Extent3d { width: c.size, height: c.size, depth_or_array_layers: 1 },
+            );
+        }
+        self.dados.clear();
+        self.tiles.clear();
+        self.copias.clear();
+    }
+}
+
+/// `sampled`: com shaderpack a profundidade também é lida (depthtex0) e copiada (depthtex1). Sem ele fica só
+/// anexo, para o driver poder comprimir.
+fn create_depth(device: &wgpu::Device, w: u32, h: u32, sampled: bool) -> (wgpu::Texture, wgpu::TextureView) {
+    let t = device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("depth"),
             size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
@@ -793,21 +1036,61 @@ fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: if sampled {
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            },
             view_formats: &[],
-        })
-        .create_view(&Default::default())
+        });
+    let v = t.create_view(&Default::default());
+    (t, v)
 }
 
-fn crosshair_vertices(w: u32, h: u32) -> [[f32; 2]; 12] {
-    let (sx, sy) = (2.0 / w.max(1) as f32, 2.0 / h.max(1) as f32);
-    let rect = |hw: f32, hh: f32| {
-        let (x, y) = (hw * sx, hh * sy);
-        [[-x, -y], [x, -y], [x, y], [-x, -y], [x, y], [-x, y]]
+/// Lado da mira em pixels de GUI e o deslocamento até o centro (`drawTexturedModalRect(i / 2 - 7, j / 2 - 7, 0, 0, 16, 16)`).
+const CROSSHAIR_SIZE: u32 = 16;
+const CROSSHAIR_HALF: i32 = 7;
+
+/// Mistura de cada `SkyBlend`: as do jogo com o alfa separado (`tryBlendFuncSeparate(..., 1, 0)`); as outras do
+/// `Blender` do OptiFine com `blendFunc` (o alfa com os mesmos fatores da cor). O `alpha` e o `add` das camadas
+/// usam as do jogo: só o alfa do alvo, que não aparece, difere.
+fn sky_blend_state(b: SkyBlend) -> Option<wgpu::BlendState> {
+    use wgpu::BlendFactor as F;
+    let add = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+    let separate = |src, dst| Some(wgpu::BlendState { color: add(src, dst), alpha: add(F::One, F::Zero) });
+    let same = |src, dst| Some(wgpu::BlendState { color: add(src, dst), alpha: add(src, dst) });
+    match b {
+        SkyBlend::Opaque => None,
+        SkyBlend::Alpha => separate(F::SrcAlpha, F::OneMinusSrcAlpha),
+        SkyBlend::Additive => separate(F::SrcAlpha, F::One),
+        SkyBlend::Subtract => same(F::OneMinusDst, F::Zero),
+        SkyBlend::Multiply => same(F::Dst, F::OneMinusSrcAlpha),
+        SkyBlend::Dodge => same(F::One, F::One),
+        SkyBlend::Burn => same(F::Zero, F::OneMinusSrc),
+        SkyBlend::Screen => same(F::One, F::OneMinusSrc),
+        SkyBlend::Overlay => same(F::Dst, F::Src),
+    }
+}
+
+/// Mira de `GuiIngame.renderGameOverlay`: o quadro 16x16 do canto (0, 0) do `gui/icons` em
+/// `(i / 2 - 7, j / 2 - 7)` pixels de GUI, com `i`, `j` do `ScaledResolution` (teto de tela / escala).
+/// Devolve dois triângulos em clip (x, y) com a UV no atlas da GUI (`ui::ICONS`).
+fn crosshair_vertices(w: u32, h: u32, scale: f32) -> [[f32; 4]; 6] {
+    let s = scale.max(1.0);
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let (gw, gh) = ((w / s).ceil() as i32, (h / s).ceil() as i32);
+    let (x0, y0) = ((gw / 2 - CROSSHAIR_HALF) as f32 * s, (gh / 2 - CROSSHAIR_HALF) as f32 * s);
+    let side = CROSSHAIR_SIZE as f32 * s;
+    let clip = |x: f32, y: f32| [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0];
+    let (ou, ov) = crate::ui::ICONS;
+    let (u0, v0) = (ou as f32 / UI_SIZE as f32, ov as f32 / UI_H as f32);
+    let (u1, v1) = ((ou + CROSSHAIR_SIZE) as f32 / UI_SIZE as f32, (ov + CROSSHAIR_SIZE) as f32 / UI_H as f32);
+    let v = |x: f32, y: f32, u: f32, t: f32| {
+        let [cx, cy] = clip(x, y);
+        [cx, cy, u, t]
     };
-    let a = rect(9.0, 1.0);
-    let b = rect(1.0, 9.0);
-    [a[0], a[1], a[2], a[3], a[4], a[5], b[0], b[1], b[2], b[3], b[4], b[5]]
+    let (a, b, c, d) = (v(x0, y0, u0, v0), v(x0 + side, y0, u1, v0), v(x0 + side, y0 + side, u1, v1), v(x0, y0 + side, u0, v1));
+    [a, b, c, a, c, d]
 }
 
 /// Planos do frustum (clip z de 0 a w).
@@ -826,6 +1109,19 @@ pub fn aabb_visible(planes: &[Vec4; 5], min: Vec3, max: Vec3) -> bool {
         );
         p.truncate().dot(v) + p.w >= 0.0
     })
+}
+
+/// Formato da superfície e da vista em que tudo é desenhado. Com vistas de outro formato: o sRGB da lista, com a
+/// vista sem sRGB. Sem elas: um formato sem sRGB nos dois; se a superfície só tiver sRGB, a vista é ela mesma
+/// (cores mais claras, mas o jogo abre em vez de fechar no `configure`).
+fn surface_formats(formats: &[wgpu::TextureFormat], view_formats_ok: bool) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
+    let first = formats.first().copied().unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
+    if view_formats_ok {
+        let f = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
+        return (f, f.remove_srgb_suffix());
+    }
+    let f = formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(first);
+    (f, f)
 }
 
 /// Alvo do modo fora da tela: mesmo formato e tamanho do surface.
@@ -862,14 +1158,29 @@ impl Renderer {
             .await
             .ok_or("nenhuma GPU compatível")?;
         let info = adapter.get_info();
+        let rg11b10 = adapter.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("mc"),
-                    required_features: adapter.features() & wgpu::Features::MULTI_DRAW_INDIRECT,
-                    // Buffers das seções do tamanho que a GPU aceitar (o padrão é 256 MB).
-                    required_limits: wgpu::Limits { max_buffer_size: adapter.limits().max_buffer_size, ..wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()) },
+                    required_features: adapter.features() & (wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::RG11B10UFLOAT_RENDERABLE | crate::gpu_tempo::FEATURES),
+                    // Buffers das seções do tamanho que a GPU aceitar (o padrão é 256 MB). Os shaderpacks
+                    // gravam até 8 buffers por passe e usam muitas texturas e varyings.
+                    required_limits: {
+                        let a = adapter.limits();
+                        wgpu::Limits {
+                            max_buffer_size: a.max_buffer_size,
+                            max_color_attachments: a.max_color_attachments,
+                            max_color_attachment_bytes_per_sample: a.max_color_attachment_bytes_per_sample,
+                            max_sampled_textures_per_shader_stage: a.max_sampled_textures_per_shader_stage,
+                            max_samplers_per_shader_stage: a.max_samplers_per_shader_stage,
+                            max_inter_stage_shader_components: a.max_inter_stage_shader_components,
+                            max_uniform_buffer_binding_size: a.max_uniform_buffer_binding_size,
+                            max_vertex_attributes: a.max_vertex_attributes,
+                            ..wgpu::Limits::downlevel_defaults().using_resolution(a)
+                        }
+                    },
                     memory_hints: wgpu::MemoryHints::Performance,
                 },
                 None,
@@ -879,7 +1190,7 @@ impl Renderer {
 
         let caps = if offscreen {
             wgpu::SurfaceCapabilities {
-                formats: vec![wgpu::TextureFormat::Rgba8UnormSrgb],
+                formats: vec![wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm],
                 present_modes: vec![wgpu::PresentMode::Immediate],
                 alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
                 usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -887,14 +1198,19 @@ impl Renderer {
         } else {
             surface.get_capabilities(&adapter)
         };
-        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-        let ui_format = format.remove_srgb_suffix();
+        // Tudo é desenhado pela vista sem sRGB (`ui_format`, gama como no Java). Sem `SURFACE_VIEW_FORMATS` (GL) a
+        // superfície não aceita outra vista: usa direto um formato sem sRGB, que dá os mesmos bytes na tela.
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let view_formats_ok = flags.contains(if offscreen { wgpu::DownlevelFlags::VIEW_FORMATS } else { wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS });
+        let (format, ui_format) = surface_formats(&caps.formats, view_formats_ok);
+        // COPY_SRC quando a superfície deixa: o vidro da GUI copia o quadro para desfocar.
+        let can_copy = offscreen || caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: if can_copy && !offscreen { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::RENDER_ATTACHMENT },
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            // Sem vsync e sem bloquear com a janela coberta.
+            // Sem vsync (como o lzofseven Java) e sem bloquear com a janela coberta.
             present_mode: [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
                 .into_iter()
                 .find(|m| caps.present_modes.contains(m))
@@ -909,7 +1225,7 @@ impl Renderer {
             surface.configure(&device, &config);
             None
         };
-        let depth = create_depth(&device, config.width, config.height);
+        let (depth_tex, depth) = create_depth(&device, config.width, config.height, false);
 
         let blocks_tex = make_texture(&device, &queue, "atlas", atlas.size, atlas.size, &atlas.levels, wgpu::TextureFormat::Rgba8Unorm);
         let (ui_w, ui_h) = ui_dims(ui_rgba);
@@ -934,6 +1250,14 @@ impl Renderer {
             label: Some("nearest_clamp"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let linear_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear_clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -992,6 +1316,7 @@ impl Renderer {
         let blocks_hand_bg = bind_with(&hand_globals, &blocks_tex, &nearest);
         let blocks_gui_bg = bind_with(&gui_globals, &blocks_tex, &nearest);
         let ui_bg = bind(&ui_tex, &nearest);
+        let ui_hand_bg = bind_with(&hand_globals, &ui_tex, &nearest);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mc"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("world"), bind_group_layouts: &[&bgl], push_constant_ranges: &[] });
@@ -1072,6 +1397,14 @@ impl Renderer {
             }),
             depth_state(false, wgpu::CompareFunction::LessEqual),
         );
+        let cutout_dither = pipeline("vs_main", "fs_cutout_dither", &[vertex_layout.clone()], None, depth_state(true, wgpu::CompareFunction::LessEqual));
+        let translucent_dither = pipeline(
+            "vs_main",
+            "fs_translucent_dither",
+            &[vertex_layout.clone()],
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            depth_state(false, wgpu::CompareFunction::LessEqual),
+        );
         let particles = crate::particle_pass::ParticlePass::new(&device, &format!("{SHADER}{}", crate::particle_pass::WGSL), &bgl, ui_format, DEPTH);
         let particle_nodepth = pipeline(
             "vs_main",
@@ -1107,7 +1440,7 @@ impl Renderer {
         };
         let ui_vignette = pipeline_for(ui_format, "vs_ui", "fs_vignette", &[ui_layout], Some(multiply), None);
 
-        // Mira que inverte a cor do fundo.
+        // Mira de `GuiIngame`: `tryBlendFuncSeparate(775, 769, 1, 0)`, cor = (1 - fundo) x textura + fundo x (1 - textura).
         let invert = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::OneMinusDst,
             dst_factor: wgpu::BlendFactor::OneMinusSrc,
@@ -1116,15 +1449,16 @@ impl Renderer {
         let overlay = pipeline(
             "vs_overlay",
             "fs_overlay",
-            &[wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2] }],
+            &[wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2] }],
             Some(wgpu::BlendState { color: invert, alpha: wgpu::BlendComponent::OVER }),
             depth_state(false, always),
         );
         let crosshair = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mira"),
-            contents: bytemuck::cast_slice(&crosshair_vertices(config.width, config.height)),
+            contents: bytemuck::cast_slice(&crosshair_vertices(config.width, config.height, 1.0)),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
+        let crosshair_for = (config.width, config.height, 1.0f32.to_bits());
 
         let repeat = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("repeat"),
@@ -1160,16 +1494,27 @@ impl Renderer {
         let white = make_texture(&device, &queue, "branco", 1, 1, &[vec![255, 255, 255, 255]], wgpu::TextureFormat::Rgba8Unorm);
         let mut sky_bgs = HashMap::new();
         sky_bgs.insert(SkyTex::White, bind(&white, &repeat));
+        let mut sky_views = HashMap::new();
+        sky_views.insert(SkyTex::White, white.create_view(&Default::default()));
 
         let sec_vb = crate::arena::Pool::new(&device, "secoes_v", std::mem::size_of::<Vertex>() as u64, wgpu::BufferUsages::VERTEX, 1 << 20, device.limits().max_buffer_size);
         let sec_ib = crate::arena::Pool::new(&device, "secoes_i", 4, wgpu::BufferUsages::INDEX, 3 << 19, device.limits().max_buffer_size);
         let indirect = FrameBuf::new(&device, wgpu::BufferUsages::INDIRECT);
-        let multi_draw = device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT);
+        // MINE_RS_SEM_MDI=1 (benchmark): força um `draw_indexed` por seção para comparar com o indireto.
+        let multi_draw = device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT) && std::env::var_os("MINE_RS_SEM_MDI").is_none();
+        // O alvo fora da tela tem o formato da superfície (`create_offscreen`).
+        let glass = crate::glass::GlassFx::new(&device, format, ui_format);
+        let rear = crate::rearview::RearView::new(&device, ui_format);
+        let blur = crate::blur::BlurFx::new(&device, format, ui_format);
+        let lente = crate::lente::LenteFx::new(&device, format, ui_format);
+        let abate = crate::abate::AbateFx::new(&device, &format!("{SHADER}{}", crate::abate::WGSL), &bgl, format, ui_format, DEPTH);
+        let gpu = crate::gpu_tempo::GpuTempo::new(&device, &queue);
         Ok(Self {
             shader,
             sky_layout,
             sky_pipes: HashMap::new(),
             sky_bgs,
+            sky_views,
             repeat,
             obj_buf,
             obj_bg,
@@ -1185,6 +1530,7 @@ impl Renderer {
             queue,
             config,
             depth,
+            depth_tex,
             cutout,
             solid_blocks,
             cutout_blocks,
@@ -1192,12 +1538,22 @@ impl Renderer {
             translucent_blocks,
             translucent,
             additive,
+            cutout_dither,
+            translucent_dither,
             particles,
             particle_nodepth,
             label_nodepth,
             additive_alpha,
             ui_pipeline,
             ui_vignette,
+            glass,
+            blur,
+            abate,
+            abate_telas: Vec::new(),
+            rear,
+            mirror_pass: false,
+            can_copy,
+            lente,
             overlay,
             globals,
             hand_globals,
@@ -1205,6 +1561,7 @@ impl Renderer {
             bgl,
             nearest,
             nearest_clamp,
+            linear_clamp,
             mipmapped,
             atlas_tile: atlas.tile,
             ui_scale: (ui_w / UI_SIZE).max(1),
@@ -1216,10 +1573,12 @@ impl Renderer {
             ui_tex,
             ui_format,
             ui_bg,
+            ui_hand_bg,
             custom: HashMap::new(),
             next_custom: 1,
             crosshair,
-            sections: HashMap::new(),
+            crosshair_for,
+            sections: Default::default(),
             ordem_tmp: Default::default(),
             far_tiles: HashMap::new(),
             far_blocks,
@@ -1232,7 +1591,46 @@ impl Renderer {
             adapter_info: info.clone(),
             drawn_sections: std::cell::Cell::new(0),
             present_modes: caps.present_modes.clone(),
+            shaderpack: None,
+            shaderpack_failed: false,
+            rg11b10,
+            gpu,
+            cpu: Default::default(),
+            anim: AnimUpload::default(),
         })
+    }
+
+    /// Liga (`Some`) ou desliga o shaderpack. Devolve o nome e os programas que não compilaram.
+    /// `block_names`: nomes de registro dos blocos do 1.8.9 e ids (para o `block.properties` do pack).
+    pub fn set_shaderpack(&mut self, path: Option<&std::path::Path>, dimension: i32, block_names: &[(u16, &str)]) -> Result<(String, Vec<String>), String> {
+        let Some(path) = path else {
+            self.shaderpack = None;
+            mc_world::mesh::SHADER_DATA.store(false, std::sync::atomic::Ordering::Relaxed);
+            (self.depth_tex, self.depth) = create_depth(&self.device, self.config.width, self.config.height, false);
+            return Ok((String::new(), Vec::new()));
+        };
+        let mut pack = crate::shaderpack::load_pack(path, dimension, self.rg11b10, block_names)?;
+        let size = (self.config.width, self.config.height);
+        // Um pack com erro de validação não derruba o jogo: o erro vai para o log e o pack é desligado no
+        // próximo quadro (`PACK_FALHOU`).
+        self.device.on_uncaptured_error(Box::new(|e| {
+            eprintln!("shaderpack: erro do wgpu, pack desligado: {e}");
+            PACK_FALHOU.store(true, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let mut gpu = crate::shaderpack::PostGpu::new(&self.device, &self.queue, &pack, size, self.ui_format, self.ui_format)?;
+        let mut errors = std::mem::take(&mut pack.errors);
+        errors.extend(gpu.skipped.iter().cloned());
+        let name = pack.name.clone();
+        gpu.set_source(pack);
+        // gbuffers: o terreno passa a levar normal e id do bloco (malhas novas; o cliente refaz as que já existem).
+        mc_world::mesh::SHADER_DATA.store(gpu.has_gbuffers(), std::sync::atomic::Ordering::Relaxed);
+        self.shaderpack = Some(gpu);
+        (self.depth_tex, self.depth) = create_depth(&self.device, size.0, size.1, true);
+        Ok((name, errors))
+    }
+
+    pub fn shaderpack_name(&self) -> Option<&str> {
+        self.shaderpack.as_ref().map(|p| p.name.as_str())
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -1265,22 +1663,45 @@ impl Renderer {
             Some(t) => *t = create_offscreen(&self.device, &self.config),
             None => self.surface.configure(&self.device, &self.config),
         }
-        self.depth = create_depth(&self.device, w, h);
-        self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(w, h)));
+        (self.depth_tex, self.depth) = create_depth(&self.device, w, h, self.shaderpack.is_some());
+        if let Some(p) = &mut self.shaderpack {
+            p.resize(&self.device, (w, h));
+        }
     }
 
-    /// Regrava um tile do atlas de blocos (todos os mipmaps), como `TextureUtil.uploadTextureMipmap`
-    /// das texturas animadas.
-    pub fn write_atlas_tile(&mut self, tile: u16, levels: &[Vec<u8>]) {
-        for (level, rgba) in levels.iter().enumerate() {
-            let (x, y, size) = crate::anim::tile_rect(tile, level as u32, self.atlas_tile);
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo { texture: &self.blocks_tex, mip_level: level as u32, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
-                rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size), rows_per_image: Some(size) },
-                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-            );
+    /// Regrava a mira só quando a tela ou a escala da GUI mudam.
+    fn sync_crosshair(&mut self, scale: f32) {
+        let key = (self.config.width, self.config.height, scale.to_bits());
+        if key != self.crosshair_for {
+            self.crosshair_for = key;
+            self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(key.0, key.1, scale)));
         }
+    }
+
+    /// Regrava um tile do atlas de blocos (todos os mipmaps), como `TextureUtil.uploadTextureMipmap` das texturas
+    /// animadas. Vai para a GPU no começo do próximo quadro, junto com os outros tiles que mudaram.
+    pub fn write_atlas_tile(&mut self, tile: u16, levels: &[Vec<u8>]) {
+        self.anim.gravar(tile, levels, self.atlas_tile, self.blocks_tex.mip_level_count());
+    }
+
+    /// A GPU mede o tempo de cada etapa do quadro (timestamps)?
+    pub fn gpu_disponivel(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Liga ou desliga a medição do tempo de GPU. Ligar zera as médias.
+    pub fn medir_gpu(&mut self, ligado: bool) {
+        if let Some(g) = &mut self.gpu {
+            if ligado && !g.ligado {
+                g.zerar();
+            }
+            g.ligado = ligado;
+        }
+    }
+
+    /// Médias por etapa e o tempo de GPU de cada quadro desde que a medição foi ligada.
+    pub fn gpu_resumo(&self) -> Option<crate::gpu_tempo::GpuResumo> {
+        self.gpu.as_ref().filter(|g| g.ligado).map(|g| g.resumo())
     }
 
     /// Grava um retângulo RGBA no atlas da GUI (ícones, páginas da fonte). Coordenadas lógicas
@@ -1315,6 +1736,11 @@ impl Renderer {
         self.ui_scale
     }
 
+    /// O vidro da GUI funciona nesta superfície.
+    pub fn glass_available(&self) -> bool {
+        self.can_copy
+    }
+
     pub fn ui_generation(&self) -> u32 {
         self.ui_generation
     }
@@ -1332,6 +1758,9 @@ impl Renderer {
 
     /// Troca os atlas de blocos e da GUI (recarga de recursos): refaz texturas e bind groups.
     pub fn replace_atlases(&mut self, atlas: &AtlasImage, ui_rgba: &[u8]) {
+        if let Some(p) = &mut self.shaderpack {
+            p.gb_invalidate();
+        }
         let (ui_w, ui_h) = ui_dims(ui_rgba);
         self.blocks_tex = make_texture(&self.device, &self.queue, "atlas", atlas.size, atlas.size, &atlas.levels, wgpu::TextureFormat::Rgba8Unorm);
         self.ui_tex = make_texture(&self.device, &self.queue, "ui", ui_w, ui_h, &[ui_rgba.to_vec()], wgpu::TextureFormat::Rgba8Unorm);
@@ -1354,6 +1783,7 @@ impl Renderer {
         self.blocks_hand_bg = bind(&self.hand_globals, &self.blocks_tex, &self.nearest);
         self.blocks_gui_bg = bind(&self.gui_globals, &self.blocks_tex, &self.nearest);
         self.ui_bg = bind(&self.globals, &self.ui_tex, &self.nearest);
+        self.ui_hand_bg = bind(&self.hand_globals, &self.ui_tex, &self.nearest);
     }
 
     /// Tamanho de uma textura própria.
@@ -1383,6 +1813,16 @@ impl Renderer {
 
     /// Como `create_texture`; `clamp` = `"clamp": true` do .mcmeta (a amostra não repete as bordas).
     pub fn create_texture_clamp(&mut self, w: u32, h: u32, rgba: &[u8], clamp: bool) -> u32 {
+        self.create_texture_filtered(w, h, rgba, if clamp { Filtro::NearestClamp } else { Filtro::Nearest })
+    }
+
+    /// Textura de sprites suaves gerada pelo cliente (o brilho da Aura): filtro linear e borda presa, para o degradê
+    /// não virar escada quando o sprite aparece maior que a textura.
+    pub fn create_texture_smooth(&mut self, w: u32, h: u32, rgba: &[u8]) -> u32 {
+        self.create_texture_filtered(w, h, rgba, Filtro::LinearClamp)
+    }
+
+    fn create_texture_filtered(&mut self, w: u32, h: u32, rgba: &[u8], filtro: Filtro) -> u32 {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("custom"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -1400,7 +1840,11 @@ impl Renderer {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let view = texture.create_view(&Default::default());
-        let sampler = if clamp { &self.nearest_clamp } else { &self.nearest };
+        let sampler = match filtro {
+            Filtro::Nearest => &self.nearest,
+            Filtro::NearestClamp => &self.nearest_clamp,
+            Filtro::LinearClamp => &self.linear_clamp,
+        };
         let bind = |g: &wgpu::Buffer| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -1424,8 +1868,41 @@ impl Renderer {
     }
 
     pub fn remove_texture(&mut self, id: u32) {
+        if let Some(p) = &mut self.shaderpack {
+            p.gb_invalidate();
+        }
         if let Some(t) = self.custom.remove(&id) {
             t.texture.destroy();
+        }
+    }
+
+    /// Projeta as lentes do quadro e roda o passe da lente sobre o quadro (`frame` ou o alvo fora da tela).
+    fn aplicar_lentes(&mut self, enc: &mut wgpu::CommandEncoder, f: &Frame, frame: &Option<wgpu::SurfaceTexture>, target: &wgpu::TextureView) {
+        let tex = match (frame, &self.offscreen) {
+            (Some(fr), _) => &fr.texture,
+            (None, Some(t)) => t,
+            (None, None) => return,
+        };
+        let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+        let vp = self.view_proj(f.cam);
+        let foco = 1.0 / (f.cam.fov_deg.to_radians() * 0.5).tan();
+        let mut tela = [crate::lente::LenteTela::default(); crate::lente::MAX_LENTES];
+        let mut n = 0;
+        for l in f.lentes {
+            let Some(t) = crate::lente::projetar(&vp, foco, w as f32, h as f32, l) else { continue };
+            if n < tela.len() {
+                tela[n] = t;
+                n += 1;
+            } else if let Some(fraca) = tela.iter_mut().min_by(|a, b| a.lente.forca.total_cmp(&b.lente.forca)).filter(|m| m.lente.forca < t.lente.forca) {
+                *fraca = t;
+            }
+        }
+        if n == 0 {
+            return;
+        }
+        self.lente.apply(&self.device, &self.queue, enc, tex, target, w, h, &tela[..n]);
+        if let Some(g) = &self.gpu {
+            g.marca_enc(enc, "lente");
         }
     }
 
@@ -1466,6 +1943,9 @@ impl Renderer {
         for (n, g) in [&mesh.opaque, &mesh.cutout_mipped, &mesh.cutout, &mesh.translucent].into_iter().enumerate() {
             if !g.is_empty() {
                 s.parts[n] = self.put_part(g);
+                if let (Some(p), Some(f)) = (s.parts[n].as_mut(), mesh.faces.get(n).copied().flatten()) {
+                    p.faces = Some(f);
+                }
             }
         }
         if s.parts[3].is_some() {
@@ -1479,7 +1959,7 @@ impl Renderer {
     fn put_part(&mut self, g: &Geometry) -> Option<Part> {
         let v = self.sec_vb.put(&self.device, &self.queue, bytemuck::cast_slice(&g.vertices))?;
         match self.sec_ib.put(&self.device, &self.queue, bytemuck::cast_slice(&g.indices)) {
-            Some(i) => Some(Part { v, i }),
+            Some(i) => Some(Part { v, i, faces: None }),
             None => {
                 self.sec_vb.release(v);
                 None
@@ -1601,7 +2081,7 @@ impl Renderer {
     fn hand_bind_group(&self, t: Tex) -> Option<&wgpu::BindGroup> {
         match t {
             Tex::Blocks => Some(&self.blocks_hand_bg),
-            Tex::Ui => None,
+            Tex::Ui => Some(&self.ui_hand_bg),
             Tex::Custom(id) => self.custom.get(&id).map(|c| &c.hand_bind_group),
         }
     }
@@ -1635,23 +2115,26 @@ impl Renderer {
             ],
         });
         self.sky_bgs.insert(tex, bg);
+        self.sky_views.insert(tex, view);
+    }
+
+    /// Maior lado de textura que a GPU aceita.
+    pub fn max_texture_dim(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Solta as texturas das camadas do céu do pacote (antes de carregar as do pacote novo).
+    pub fn clear_custom_sky_textures(&mut self) {
+        let custom = |t: &SkyTex| matches!(t, SkyTex::Custom(_));
+        self.sky_bgs.retain(|t, _| !custom(t));
+        self.sky_views.retain(|t, _| !custom(t));
     }
 
     fn sky_pipeline(&mut self, k: SkyKey) {
         if self.sky_pipes.contains_key(&k) {
             return;
         }
-        let blend = match k.blend {
-            0 => None,
-            1 => Some(wgpu::BlendState {
-                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
-                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
-            }),
-            _ => Some(wgpu::BlendState {
-                color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
-            }),
-        };
+        let blend = sky_blend_state(k.blend);
         let layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<SkyVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -1671,7 +2154,8 @@ impl Renderer {
                     write_mask: if k.color_write { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() },
                 })],
             }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            // Mesma convenção do terreno: frente anti-horária, como o OpenGL.
+            primitive: wgpu::PrimitiveState { cull_mode: k.cull.then_some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: k.depth_write,
@@ -1686,18 +2170,83 @@ impl Renderer {
         self.sky_pipes.insert(k, p);
     }
 
+    /// O passe das animações de abate sobre o mundo já pronto (com a profundidade dele), antes da mão.
+    fn aplicar_abate(&mut self, enc: &mut wgpu::CommandEncoder, lote: &crate::abate::AbateLote, vp: &Mat4, frame: &Option<wgpu::SurfaceTexture>, target: &wgpu::TextureView) {
+        let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+        let quadro = match (self.can_copy, frame, &self.offscreen) {
+            (true, Some(fr), _) => Some(&fr.texture),
+            (true, None, Some(t)) => Some(t),
+            _ => None,
+        };
+        let mut telas = std::mem::take(&mut self.abate_telas);
+        telas.clear();
+        telas.extend(lote.telas.iter().filter_map(|t| crate::abate::projetar(vp, t, w as f32, h as f32, crate::abate::MARGEM_TELA)));
+        // Os campos usados no fecho são emprestados separados do `abate` (que é `&mut`).
+        let (blocks, ui, custom) = (&self.blocks_bg, &self.ui_bg, &self.custom);
+        let grupo0 = |t: Tex| match t {
+            Tex::Blocks => Some(blocks),
+            Tex::Ui => Some(ui),
+            Tex::Custom(id) => custom.get(&(id & !DITHER)).map(|c| &c.bind_group),
+        };
+        self.abate.desenhar(&self.device, &self.queue, enc, lote, &telas, quadro, target, &self.depth, (w, h), grupo0);
+        self.abate_telas = telas;
+        if let Some(g) = &self.gpu {
+            g.marca_enc(enc, "abate");
+        }
+    }
+
     fn bind_group(&self, t: Tex) -> Option<&wgpu::BindGroup> {
         match t {
             Tex::Blocks => Some(&self.blocks_bg),
             Tex::Ui => Some(&self.ui_bg),
-            Tex::Custom(id) => self.custom.get(&id).map(|c| &c.bind_group),
+            Tex::Custom(id) => self.custom.get(&(id & !DITHER)).map(|c| &c.bind_group),
         }
+    }
+
+    /// `RearView.render`: o mundo de `f` (sem mão nem GUI) numa textura `w`x`h` para o retrovisor. Troca o alvo, a
+    /// profundidade e o tamanho (o `displayWidth/Height` que o Java troca) só durante o passe. Com shaderpack não
+    /// desenha (os alvos dele são do tamanho da janela).
+    pub fn render_mirror(&mut self, f: &Frame, w: u32, h: u32) -> Result<(), String> {
+        if self.shaderpack.is_some() || w == 0 || h == 0 {
+            self.rear.ready = false;
+            return Ok(());
+        }
+        self.rear.ensure(&self.device, self.config.format, DEPTH, w, h);
+        let color = self.rear.color.take();
+        let (dt, dv) = self.rear.depth.take().unwrap();
+        let saved_off = std::mem::replace(&mut self.offscreen, color);
+        let saved_depth = (std::mem::replace(&mut self.depth_tex, dt), std::mem::replace(&mut self.depth, dv));
+        let saved_size = (self.config.width, self.config.height);
+        let saved_print = self.pedido_print.take();
+        (self.config.width, self.config.height) = (w, h);
+        self.mirror_pass = true;
+        let r = self.render(f);
+        self.mirror_pass = false;
+        (self.config.width, self.config.height) = saved_size;
+        self.pedido_print = saved_print;
+        self.rear.color = std::mem::replace(&mut self.offscreen, saved_off);
+        let dt = std::mem::replace(&mut self.depth_tex, saved_depth.0);
+        let dv = std::mem::replace(&mut self.depth, saved_depth.1);
+        self.rear.depth = Some((dt, dv));
+        self.rear.ready = r.is_ok();
+        r
     }
 
     /// Desenha um quadro. Só devolve erro quando não dá para continuar.
     pub fn render(&mut self, f: &Frame) -> Result<(), String> {
+        self.cpu.comecar();
+        if PACK_FALHOU.swap(false, std::sync::atomic::Ordering::Relaxed) && self.shaderpack.is_some() {
+            let _ = self.set_shaderpack(None, 0, &[]);
+            self.shaderpack_failed = true;
+        }
+        if f.crosshair {
+            self.sync_crosshair(f.gui_scale);
+        }
         let cam = f.cam;
-        self.reordenar_translucidos(cam.eye);
+        // O retrovisor usa a ordem do olho do jogador: reordenar para ele trocaria os índices duas vezes por quadro.
+        if !self.mirror_pass {
+            self.reordenar_translucidos(cam.eye);
+        }
         let aspect = self.config.width as f32 / self.config.height as f32;
         let vp = match f.far {
             Some(ff) => self.view_proj_to(cam, cam.view_distance.max(ff.distance + 64.0)),
@@ -1717,6 +2266,8 @@ impl Renderer {
             lightmap,
             lod: f.far.map_or([0.0; 4], |ff| [ff.center.0 as f32, ff.center.1 as f32, 1.0, 0.0]),
             near_mask: f.far.map_or([[0; 4]; 34], |ff| bytemuck::cast(ff.mask)),
+            luz_pos: f.luz.map_or([0.0; 4], |l| [l.pos[0], l.pos[1], l.pos[2], l.raio]),
+            luz_cor: f.luz.map_or([0.0; 4], |l| [l.cor[0], l.cor[1], l.cor[2], 0.0]),
         };
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         if let Some(h) = f.hand {
@@ -1725,13 +2276,15 @@ impl Renderer {
                 view_proj: h.proj.to_cols_array_2d(),
                 fog: [1.0e6, 2.0e6, 0.0, 0.0],
                 camera: [0.0; 4],
+                // A mão está no espaço da câmera: a luz do mundo não cabe nela.
+                luz_pos: [0.0; 4],
                 ..g
             };
             self.queue.write_buffer(&self.hand_globals, 0, bytemuck::bytes_of(&hg));
         }
         if let Some(gm) = f.gui_models {
             // Como a mão: sem neblina, a geometria já vem no espaço da tela.
-            let gg = Globals { view_proj: gm.proj.to_cols_array_2d(), fog: [1.0e6, 2.0e6, 0.0, 0.0], camera: [0.0; 4], ..g };
+            let gg = Globals { view_proj: gm.proj.to_cols_array_2d(), fog: [1.0e6, 2.0e6, 0.0, 0.0], camera: [0.0; 4], luz_pos: [0.0; 4], ..g };
             self.queue.write_buffer(&self.gui_globals, 0, bytemuck::bytes_of(&gg));
         }
 
@@ -1743,12 +2296,12 @@ impl Renderer {
             .map(|d| (0u8, d))
             .chain(f.weather_draws.iter().map(|d| (1u8, d)))
             .chain(f.late_draws.iter().map(|d| (2u8, d)))
-            .filter(|(_, d)| !d.verts.is_empty())
+            .filter(|(_, d)| d.repeat_prev || !d.verts.is_empty())
             .take(OBJ_SLOTS)
             .collect();
         let mut objs: Vec<ObjUniform> = Vec::with_capacity(all.len());
         for (_, d) in &all {
-            let p = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect, 0.05, cam.view_distance * d.far_mul);
+            let p = Mat4::perspective_rh(cam.fov_deg.to_radians(), aspect, 0.05, d.far(cam.view_distance));
             let fog = if !d.fog {
                 [0.0, 1.0, 0.0, -1.0]
             } else if d.far_mul == 2.0 {
@@ -1761,7 +2314,7 @@ impl Renderer {
                 model: d.model.to_cols_array_2d(),
                 color: [1.0; 4],
                 fog,
-                flags: [d.alpha_test as u32 as f32, 0.0, 0.0, 0.0],
+                flags: [d.alpha_test as u32 as f32, sky.fog_radial as u32 as f32, 0.0, 0.0],
                 _pad: [0.0; 20],
             });
         }
@@ -1771,30 +2324,33 @@ impl Renderer {
         let keys: Vec<SkyKey> = all
             .iter()
             .map(|(_, d)| SkyKey {
-                blend: match d.blend {
-                    SkyBlend::Opaque => 0,
-                    SkyBlend::Alpha => 1,
-                    SkyBlend::Additive => 2,
-                },
+                blend: d.blend,
                 depth_test: d.depth_test,
                 depth_write: d.depth_write,
                 color_write: d.color_write,
+                cull: d.cull,
             })
             .collect();
         for k in &keys {
             self.sky_pipeline(*k);
         }
-        // Vértices do céu num lote só; cada desenho guarda o primeiro vértice dele.
+        // Vértices do céu num lote só; cada desenho guarda a faixa dele (a passada repetida usa a do anterior).
         self.sky_lote.clear();
-        let sky_first: Vec<u32> = all
-            .iter()
-            .map(|(_, d)| {
-                let first = self.sky_lote.len() as u32;
-                self.sky_lote.extend_from_slice(&d.verts);
-                first
-            })
-            .collect();
+        let mut sky_range: Vec<(u32, u32)> = Vec::with_capacity(all.len());
+        for (_, d) in &all {
+            let r = match (d.repeat_prev, sky_range.last()) {
+                (true, Some(&prev)) => prev,
+                (true, None) => (0, 0),
+                (false, _) => {
+                    let first = self.sky_lote.len() as u32;
+                    self.sky_lote.extend_from_slice(&d.verts);
+                    (first, d.verts.len() as u32)
+                }
+            };
+            sky_range.push(r);
+        }
 
+        self.cpu.fim(crate::cpu_tempo::GLOBAIS);
         let espera = std::time::Instant::now();
         let frame = match &self.offscreen {
             Some(_) => None,
@@ -1816,36 +2372,64 @@ impl Renderer {
             (None, None) => return Ok(()),
         };
 
+        // A espera pela textura da tela não entra: é o `espera_gpu`.
+        self.cpu.comecar();
         let planes = frustum_planes(&vp);
         let max_d2 = (cam.view_distance + 24.0).powi(2);
         let center = |k: &(i32, i32, i32)| Vec3::new(k.0 as f32 * 16.0 + 8.0, k.1 as f32 * 16.0 + 8.0, k.2 as f32 * 16.0 + 8.0);
-        let mut visible: Vec<(&(i32, i32, i32), &SectionGpu)> = self
-            .sections
-            .iter()
-            .filter(|(k, _)| {
-                let c = center(k);
-                let d = c - cam.eye;
-                let near = match f.far {
-                    Some(ff) => ff.contains(k.0, k.2),
-                    None => d.x * d.x + d.z * d.z <= max_d2,
-                };
-                near && f.visible.map_or(true, |v| v.contains(*k)) && aabb_visible(&planes, c - Vec3::splat(8.0), c + Vec3::splat(8.0))
-            })
-            .collect();
+        let keep = |k: &(i32, i32, i32)| {
+            let c = center(k);
+            let d = c - cam.eye;
+            let near = match f.far {
+                Some(ff) => ff.contains(k.0, k.2),
+                None => d.x * d.x + d.z * d.z <= max_d2,
+            };
+            near && aabb_visible(&planes, c - Vec3::splat(8.0), c + Vec3::splat(8.0))
+        };
+        let mut visible: Vec<(&(i32, i32, i32), &SectionGpu)> = match f.visible {
+            // Só as seções que a BFS alcançou, não todas as carregadas (milhares com a distância 10).
+            Some(v) => v.keys().iter().filter_map(|k| self.sections.get_key_value(k)).filter(|(k, _)| keep(k)).collect(),
+            None => self.sections.iter().filter(|(k, _)| keep(k)).collect(),
+        };
         self.drawn_sections.set(visible.len());
         // Argumentos dos desenhos indiretos: SOLID, CUTOUT_MIPPED e CUTOUT de frente para trás (o teste de
         // profundidade corta o que fica atrás), TRANSLUCENT de trás para a frente.
         visible.sort_by(|a, b| center(a.0).distance_squared(cam.eye).total_cmp(&center(b.0).distance_squared(cam.eye)));
-        let mut args: Vec<[u32; 5]> = Vec::with_capacity(visible.len() * 2);
+        // Até 4 faixas por camada opaca de cada seção (`Faces::faixas`): reservado de uma vez, sem crescer.
+        let mut args: Vec<[u32; 5]> = Vec::with_capacity(visible.len() * 14);
         let mut layers = [(0u32, 0u32); 4];
+        // Com shaderpack o vértice pode andar na GPU (folhas e plantas ao vento) e mostrar uma face de um grupo
+        // pulado: as seções vão inteiras.
+        let olho = self.shaderpack.is_none().then(|| cam.eye.to_array());
         for (n, layer) in layers.iter_mut().enumerate() {
             let first = args.len() as u32;
             if n < 3 {
-                args.extend(visible.iter().filter_map(|(_, s)| s.parts[n].as_ref()).map(draw_args));
+                for p in visible.iter().filter_map(|(_, s)| s.parts[n].as_ref()) {
+                    draw_args_olho(p, olho, &mut args);
+                }
             } else {
                 args.extend(visible.iter().rev().filter_map(|(_, s)| s.parts[n].as_ref()).map(draw_args));
             }
             *layer = (first, args.len() as u32 - first);
+        }
+        // Sombra do shaderpack: as seções no raio `shadowDistance` em volta do olho, sem o frustum da câmera.
+        let mut shadow_layers = [(0u32, 0u32); 4];
+        if let Some(dist) = self.shadowpack_distance() {
+            let r2 = (dist + 16.0).powi(2);
+            let near: Vec<&SectionGpu> = self
+                .sections
+                .iter()
+                .filter(|(k, _)| {
+                    let d = center(k) - cam.eye;
+                    d.x * d.x + d.z * d.z <= r2.min(max_d2) && d.y.abs() <= dist + 16.0
+                })
+                .map(|(_, s)| s)
+                .collect();
+            for (n, layer) in shadow_layers.iter_mut().enumerate() {
+                let first = args.len() as u32;
+                args.extend(near.iter().filter_map(|s| s.parts[n].as_ref()).map(draw_args));
+                *layer = (first, args.len() as u32 - first);
+            }
         }
         // Terreno de longe: o opaco depois das camadas de perto, de frente para trás; a água antes da de perto, de
         // trás para a frente.
@@ -1874,6 +2458,7 @@ impl Renderer {
         }
         self.indirect.upload(&self.device, &self.queue, bytemuck::cast_slice(&args));
 
+        self.cpu.fim(crate::cpu_tempo::SECOES);
         // Geometria do quadro (entidades, textos, mão e GUI) num lote só: um upload por buffer, antes do desenho.
         let lote = &mut self.mesh_lote;
         lote.verts.clear();
@@ -1881,9 +2466,15 @@ impl Renderer {
         let dynamic = lote.push_all(f.models);
         let glow = lote.push_all(f.additive);
         let overlay = lote.push_all(f.overlay);
+        let labels = lote.push_all(f.labels);
+        let overlay_far = f.overlay_far.min(overlay.len());
         let front = lote.push_all(f.models.get(f.front.clone()).unwrap_or_default());
         let hand = f.hand.map(|h| (lote.push_all(&h.models), lote.push_all(&h.overlays)));
         let gui = f.gui_models.map(|gm| lote.push_all(&gm.models)).unwrap_or_default();
+        // Shaderpack com gbuffers: o mundo inteiro passa pelos programas do pack (`world_pack`), e as partículas
+        // vão como malha comum.
+        let pack_world = self.shaderpack.as_ref().is_some_and(|p| p.has_gbuffers());
+        let particles = if pack_world { lote.push_all(&f.particles.to_items()) } else { Vec::new() };
         let ui_count = f.ui.indices.len() as u32;
         // Um envio só para céu, malhas, GUI e instâncias das partículas (as faixas valem só neste `render`).
         let geo = self.geo_buf.enviar(
@@ -1900,12 +2491,37 @@ impl Renderer {
         );
         self.particles.upload(&self.queue, f.particles);
 
+        self.cpu.fim(crate::cpu_tempo::LOTE);
         let mut enc = self.device.create_command_encoder(&Default::default());
-        {
+        if !self.mirror_pass {
+            if let Some(g) = &mut self.gpu {
+                g.comecar(&self.device, &mut enc);
+            }
+            self.anim.enviar(&self.device, &self.queue, &mut enc, &self.blocks_tex);
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "texturas animadas");
+            }
+        }
+        self.cpu.fim(crate::cpu_tempo::CODIFICADOR);
+        let pack_u = if pack_world {
+            let lists = PackLists { layers: &layers, shadow_layers: &shadow_layers, args: &args, sky: &all, sky_range: &sky_range, dynamic: &dynamic, particles: &particles, geo: &geo };
+            let u = self.world_pack(&mut enc, f, aspect, &target, &lists);
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "mundo (shaderpack)");
+            }
+            Some(u)
+        } else {
+            None
+        };
+        if !pack_world {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mundo"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
+                    // Com shaderpack o mundo vai para a cena, que o pack lê.
+                    view: match &self.shaderpack {
+                        Some(p) => p.scene_view(),
+                        None => &target,
+                    },
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: sky.fog_color[0] as f64, g: sky.fog_color[1] as f64, b: sky.fog_color[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store },
                 })],
@@ -1947,14 +2563,18 @@ impl Renderer {
                     pass.set_pipeline(&self.sky_pipes[&keys[n]]);
                     pass.set_bind_group(0, bg, &[]);
                     pass.set_bind_group(1, &self.obj_bg, &[(n * std::mem::size_of::<ObjUniform>()) as u32]);
-                    let first = sky_first[n];
+                    let (first, count) = sky_range[n];
                     if let Some(v) = geo.sky.slice(&self.geo_buf.buf) {
                         pass.set_vertex_buffer(0, v);
-                        pass.draw(first..first + d.verts.len() as u32, 0..1);
+                        pass.draw(first..first + count, 0..1);
                     }
                 }
             };
             sky_pass(&mut pass, 0);
+            let gpu = self.gpu.as_ref();
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "ceu");
+            }
 
             pass.set_bind_group(0, &self.blocks_bg, &[]);
             pass.set_pipeline(&self.solid_blocks);
@@ -1967,14 +2587,27 @@ impl Renderer {
                 pass.set_pipeline(&self.far_blocks);
                 terrain(&mut pass, 4);
             }
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "terreno");
+            }
             pass.set_pipeline(&self.cutout);
+            // Peças pontilhadas (bit `DITHER`): troca de pipeline só quando o tipo muda de um item para o outro.
+            let mut pontilhado = false;
             for (tex, translucent, g) in &dynamic {
                 if !translucent {
                     if let Some(bg) = self.bind_group(*tex) {
+                        if is_dither(*tex) != pontilhado {
+                            pontilhado = !pontilhado;
+                            pass.set_pipeline(if pontilhado { &self.cutout_dither } else { &self.cutout });
+                        }
                         pass.set_bind_group(0, bg, &[]);
                         self.draw_mesh(&mut pass, g, &geo);
                     }
                 }
+            }
+
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "entidades");
             }
 
             // Partículas: depois das entidades e antes da água, camada a camada (como o EffectRenderer).
@@ -1985,8 +2618,14 @@ impl Renderer {
                     }
                 }
             }
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "particulas");
+            }
 
             sky_pass(&mut pass, 1);
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "chuva");
+            }
 
             // Translúcidos de trás para a frente: a água de longe primeiro.
             if far_water.1 > 0 {
@@ -1997,6 +2636,9 @@ impl Renderer {
             pass.set_pipeline(&self.translucent_blocks);
             pass.set_bind_group(0, &self.blocks_bg, &[]);
             terrain(&mut pass, 3);
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "agua e vidro");
+            }
             for (tex, translucent, g) in &dynamic {
                 if *translucent {
                     // Camadas aditivas: o bit `ADDITIVE` (1 << 30) no id da textura personalizada.
@@ -2005,16 +2647,25 @@ impl Renderer {
                         t => (false, t),
                     };
                     if let Some(bg) = self.bind_group(tex) {
-                        pass.set_pipeline(if add { &self.additive } else { &self.translucent });
+                        pass.set_pipeline(if add {
+                            &self.additive
+                        } else if is_dither(tex) {
+                            &self.translucent_dither
+                        } else {
+                            &self.translucent
+                        });
                         pass.set_bind_group(0, bg, &[]);
                         self.draw_mesh(&mut pass, g, &geo);
                     }
                 }
             }
 
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "entidades translucidas");
+            }
             sky_pass(&mut pass, 2);
 
-            for (list, pipe) in [(&glow, &self.additive_alpha), (&overlay, &self.label_nodepth)] {
+            for (list, pipe) in [(&glow[..], &self.additive_alpha), (&overlay[..overlay_far], &self.label_nodepth)] {
                 pass.set_pipeline(pipe);
                 for (tex, _, g) in list {
                     if let Some(bg) = self.bind_group(*tex) {
@@ -2024,8 +2675,8 @@ impl Renderer {
                 }
             }
             // A mesma geometria com LessEqual passa só onde o corpo é o mais próximo: os textos sem profundidade
-            // atrás dele somem e o que está na frente (já com profundidade menor) fica.
-            if !overlay.is_empty() {
+            // atrás dele somem; os da frente do corpo vêm depois, por cima dele.
+            if overlay_far > 0 {
                 pass.set_pipeline(&self.cutout);
                 for (tex, translucent, g) in &front {
                     if !translucent {
@@ -2036,15 +2687,63 @@ impl Renderer {
                     }
                 }
             }
-
-            if f.crosshair && f.hand.is_none() {
-                // O pipeline da mira pede o grupo 0 mesmo sem textura: nada garante que outro desenho o pôs.
-                pass.set_bind_group(0, &self.blocks_bg, &[]);
-                pass.set_pipeline(&self.overlay);
-                pass.set_vertex_buffer(0, self.crosshair.slice(..));
-                pass.draw(0..12, 0..1);
+            pass.set_pipeline(&self.label_nodepth);
+            for (tex, _, g) in &overlay[overlay_far..] {
+                if let Some(bg) = self.bind_group(*tex) {
+                    pass.set_bind_group(0, bg, &[]);
+                    self.draw_mesh(&mut pass, g, &geo);
+                }
+            }
+            // renderLivingLabel: o texto claro (com profundidade) por último, por cima do fundo.
+            pass.set_pipeline(&self.translucent);
+            for (tex, _, g) in &labels {
+                if let Some(bg) = self.bind_group(*tex) {
+                    pass.set_bind_group(0, bg, &[]);
+                    self.draw_mesh(&mut pass, g, &geo);
+                }
             }
 
+            if f.crosshair && f.hand.is_none() {
+                pass.set_bind_group(0, &self.ui_bg, &[]);
+                pass.set_pipeline(&self.overlay);
+                pass.set_vertex_buffer(0, self.crosshair.slice(..));
+                pass.draw(0..6, 0..1);
+            }
+            if let Some(g) = gpu {
+                g.marca(&mut pass, "nomes e brilho");
+            }
+        }
+        self.cpu.fim(crate::cpu_tempo::MUNDO);
+        // Shaderpack: deferred/composite/final sobre a cena; a mão e a GUI vêm por cima, como antes.
+        if let Some(pack) = &mut self.shaderpack {
+            let view = cam.view.unwrap_or_else(|| Mat4::look_to_rh(cam.eye, cam.forward(), Vec3::Y));
+            // gbufferModelView do OptiFine: sem a translação do olho (o terreno vem relativo à câmera).
+            let model_view = view * Mat4::from_translation(cam.eye);
+            let far = cam.view_distance * std::f32::consts::SQRT_2;
+            let projection = Mat4::perspective_rh_gl(cam.fov_deg.to_radians(), aspect, 0.05, far);
+            let inputs = f.shader.copied().unwrap_or_default();
+            match pack_u {
+                // Os gbuffers e o deferred já rodaram em `world_pack`.
+                Some(u) => pack.run_phase(&self.device, &self.queue, &mut enc, &self.depth, &target, &u, crate::shaderpack::post::Phase::Composite),
+                None => {
+                    let u = pack.frame_uniforms(model_view, projection, cam.eye, sky.fog_color, sky.fog_world, inputs);
+                    pack.run(&self.device, &self.queue, &mut enc, &self.depth, &target, &u);
+                }
+            }
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "shaderpack");
+            }
+        }
+        // Com os gbuffers do pack, nomes, brilho e mira vão por cima do resultado (sem efeito do pack).
+        if pack_world {
+            self.pack_overlays(&mut enc, f, &target, &glow, &overlay, &labels, &geo);
+        }
+        if let Some(lote) = f.abate.filter(|l| !self.mirror_pass && !l.vazio()) {
+            self.aplicar_abate(&mut enc, lote, &vp, &frame, &target);
+        }
+        // Buraco negro: o mundo (com o pack e os nomes) entortado em volta de cada lente; a mão e a GUI ficam retas.
+        if !f.lentes.is_empty() && self.can_copy {
+            self.aplicar_lentes(&mut enc, f, &frame, &target);
         }
         if let Some((geoms, overlays)) = &hand {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2083,20 +2782,47 @@ impl Renderer {
             }
             // A mira é da GUI: vem depois da mão.
             if f.crosshair {
-                // Sem nada da mão desenhado (pedaços ainda carregando) o grupo 0 não foi posto neste passe.
-                pass.set_bind_group(0, &self.blocks_hand_bg, &[]);
+                pass.set_bind_group(0, &self.ui_bg, &[]);
                 pass.set_pipeline(&self.overlay);
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
-                pass.draw(0..12, 0..1);
+                pass.draw(0..6, 0..1);
+            }
+            drop(pass);
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "mao");
             }
         }
+        self.cpu.fim(crate::cpu_tempo::MAO);
         if ui_count > 0 {
-            // A GUI usa a vista do alvo do quadro (mesmo descritor): sem outra por quadro.
-            let gui_pass = |enc: &mut wgpu::CommandEncoder, range: std::ops::Range<u32>| {
-                // As fatias saem antes do passe: sem dados de GUI, não se abre um passe vazio.
+            // O desfoque, o retrovisor e a GUI usam a vista do alvo do quadro (mesmo descritor): sem outra por quadro.
+            // Blur.java (lzblur.json): o mundo desfocado antes da GUI, com o quadro copiado.
+            if f.blur > 0.0 && self.can_copy {
+                let tex = match (&frame, &self.offscreen) {
+                    (Some(fr), _) => Some(&fr.texture),
+                    (_, Some(t)) => Some(t),
+                    _ => None,
+                };
+                if let Some(tex) = tex {
+                    let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+                    self.blur.apply(&self.device, &self.queue, &mut enc, tex, &target, w, h, f.blur);
+                    if let Some(g) = &self.gpu {
+                        g.marca_enc(&mut enc, "desfoque");
+                    }
+                }
+            }
+            // RearView.draw: o retrovisor (HUD) por baixo do resto da GUI.
+            if let Some(d) = &f.rear_view {
+                let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+                self.rear.draw(&self.queue, &mut enc, &target, (w, h), d);
+            }
+            // `glass`: formas de vidro desenhadas no começo do mesmo passe (sem quebrar a GUI mais uma vez).
+            let gui_pass = |enc: &mut wgpu::CommandEncoder, range: std::ops::Range<u32>, glass: Option<(&crate::glass::GlassFx, std::ops::Range<u32>)>| {
+                // As fatias saem antes do passe: sem dados de GUI e sem vidro, não se abre um passe vazio.
                 let bufs = geo.ui_v.slice(&self.geo_buf.buf).zip(geo.ui_i.slice(&self.geo_buf.buf));
                 debug_assert!(range.is_empty() || bufs.is_some(), "lote da GUI sem região de vértices ou índices");
-                let Some((v, i)) = bufs.filter(|_| !range.is_empty()) else { return };
+                if (range.is_empty() || bufs.is_none()) && glass.is_none() {
+                    return;
+                }
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("gui"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2108,7 +2834,14 @@ impl Renderer {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
+                if let Some((fx, r)) = glass {
+                    fx.draw_in(&mut pass, r);
+                    if range.is_empty() {
+                        return;
+                    }
+                }
                 pass.set_bind_group(0, &self.ui_bg, &[]);
+                let Some((v, i)) = bufs else { return };
                 pass.set_vertex_buffer(0, v);
                 pass.set_index_buffer(i, wgpu::IndexFormat::Uint32);
                 // A vinheta no meio do lote vai com a mistura dela.
@@ -2127,10 +2860,63 @@ impl Renderer {
                     }
                 }
             };
-            match f.gui_models {
-                Some(gm) => {
-                    let at = gm.at.min(ui_count);
-                    gui_pass(&mut enc, 0..at);
+            // A GUI vai em pedaços: o vidro (cada camada copia e desfoca o quadro até ali) e os modelos 3D da GUI
+            // entram no índice do lote em que foram pedidos.
+            let glass_on = self.can_copy && !f.ui.glass.is_empty();
+            let s = f.gui_scale;
+            if glass_on {
+                let shapes: Vec<crate::glass::GlassShape> = f
+                    .ui
+                    .glass
+                    .iter()
+                    .map(|g| {
+                        let mut sh = g.shape;
+                        sh.rect = sh.rect.map(|v| v * s);
+                        sh.shape = [sh.shape[0] * s, sh.shape[1], sh.shape[2] * s, sh.shape[3]];
+                        sh.lens = [sh.lens[0] * s, sh.lens[1] * s, sh.lens[2], sh.lens[3] * s];
+                        sh.extra = [sh.extra[0], sh.extra[1], sh.extra[2] * s, sh.extra[3] * s];
+                        sh
+                    })
+                    .collect();
+                self.glass.upload(&self.device, &self.queue, &shapes);
+            }
+            let frame_tex = match (&frame, &self.offscreen) {
+                (Some(fr), _) => Some(&fr.texture),
+                (_, Some(t)) => Some(t),
+                _ => None,
+            };
+            // (índice do lote, o que fazer): 0 = modelos da GUI, 1 = um grupo de vidro (início, fim, camada).
+            let mut events: Vec<(u32, u8, u32, u32, u32)> = Vec::new();
+            if let Some(gm) = f.gui_models {
+                events.push((gm.at.min(ui_count), 0, 0, 0, 0));
+            }
+            if glass_on {
+                // Todas as formas de uma camada num passe só, no ponto da primeira: cada quebra do passe da GUI
+                // relê e regrava a tela inteira (com uma pílula por HUD eram ~35 passes, ~2 ms numa Iris Xe). As
+                // formas de uma camada são contíguas (a camada só cresce).
+                let g = &f.ui.glass;
+                let mut i = 0;
+                while i < g.len() {
+                    let mut j = i + 1;
+                    while j < g.len() && g[j].layer == g[i].layer {
+                        j += 1;
+                    }
+                    events.push((g[i].at.min(ui_count), 1, i as u32, j as u32, g[i].layer));
+                    i = j;
+                }
+            }
+            events.sort_by_key(|e| (e.0, e.1));
+            let mut drawn = 0u32;
+            let mut captured: Option<u32> = None;
+            let (w, h) = (self.config.width.max(1), self.config.height.max(1));
+            // Vidro pendente: entra no começo do próximo passe da GUI.
+            let mut pending: Option<std::ops::Range<u32>> = None;
+            let shapes = &f.ui.glass;
+            for (at, kind, a, b, layer) in events {
+                gui_pass(&mut enc, drawn..at, pending.take().map(|r| (&self.glass, r)));
+                drawn = at;
+                if kind == 0 {
+                    let gm = f.gui_models.unwrap();
                     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("modelos da gui"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2169,12 +2955,38 @@ impl Renderer {
                         }
                     }
                     drop(pass);
-                    gui_pass(&mut enc, at..ui_count);
+                } else if let Some(tex) = frame_tex {
+                    if captured != Some(layer) {
+                        // Retângulo das formas da camada, com a margem do desfoque e da refração.
+                        let m = 40.0;
+                        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, 0.0f32, 0.0f32);
+                        for g in &shapes[a as usize..b as usize] {
+                            let r = g.shape.rect.map(|v| v * s);
+                            x0 = x0.min(r[0] - m);
+                            y0 = y0.min(r[1] - m);
+                            x1 = x1.max(r[0] + r[2] + m);
+                            y1 = y1.max(r[1] + r[3] + m);
+                        }
+                        let region = [x0.max(0.0) as u32, y0.max(0.0) as u32, x1.max(0.0).ceil() as u32, y1.max(0.0).ceil() as u32];
+                        // A camada 0 só tem o que veio antes da GUI dos mods (o mundo e a HUD do jogo).
+                        self.glass.capture(&self.device, &mut enc, tex, w, h, region, layer == 0);
+                        captured = Some(layer);
+                    }
+                    pending = Some(a..b);
                 }
-                None => gui_pass(&mut enc, 0..ui_count),
+            }
+            gui_pass(&mut enc, drawn..ui_count, pending.take().map(|r| (&self.glass, r)));
+            if let Some(g) = &self.gpu {
+                g.marca_enc(&mut enc, "gui");
             }
         }
-        let print = match (&self.offscreen, self.pedido_print.take()) {
+        if !self.mirror_pass {
+            if let Some(g) = &mut self.gpu {
+                g.fechar(&mut enc);
+            }
+        }
+        self.cpu.fim(crate::cpu_tempo::GUI);
+        let print = match (&self.offscreen, if self.mirror_pass { None } else { self.pedido_print.take() }) {
             (Some(tex), Some(path)) => {
                 let (w, h) = (self.config.width.max(1), self.config.height.max(1));
                 let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -2194,6 +3006,12 @@ impl Renderer {
             _ => None,
         };
         let idx = self.queue.submit([enc.finish()]);
+        self.cpu.fim(crate::cpu_tempo::ENVIO);
+        if !self.mirror_pass {
+            if let Some(g) = &mut self.gpu {
+                g.apos_envio();
+            }
+        }
         if let Some((buf, path, w, h, row)) = print {
             buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             let _ = self.device.poll(wgpu::Maintain::Wait);
@@ -2211,6 +3029,9 @@ impl Renderer {
             if let Err(e) = r.and_then(|_| mc_world::replace::replace_file(&tmp, &path).map_err(|e| e.to_string())) {
                 eprintln!("print {}: {e}", path.display());
             }
+        }
+        if self.mirror_pass {
+            return Ok(());
         }
         match frame {
             Some(fr) => fr.present(),
@@ -2230,9 +3051,316 @@ impl Renderer {
     }
 }
 
+
+/// Erro de validação do wgpu com shaderpack ligado (ver `set_shaderpack`).
+static PACK_FALHOU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Listas do quadro que o caminho do shaderpack desenha (montadas em `render`).
+struct PackLists<'a, 'f> {
+    layers: &'a [(u32, u32); 4],
+    /// Camadas das seções do mapa de sombra (faixas em `args`).
+    shadow_layers: &'a [(u32, u32); 4],
+    args: &'a [[u32; 5]],
+    sky: &'a [(u8, &'f SkyDraw)],
+    /// (primeiro vértice, quantidade) de cada desenho de `sky` no lote do céu.
+    sky_range: &'a [(u32, u32)],
+    dynamic: &'a [(Tex, bool, FrameGeom)],
+    particles: &'a [(Tex, bool, FrameGeom)],
+    /// Onde a geometria dinâmica deste quadro está no `GeoBuf`.
+    geo: &'a GeoQuadro,
+}
+
+/// Geometria de um desenho do caminho do shaderpack.
+#[derive(Clone, Copy)]
+enum PackGeo {
+    /// Camada do terreno (desenho indireto das seções).
+    Terrain(usize),
+    /// Camada do terreno no mapa de sombra.
+    ShadowTerrain(usize),
+    Mesh(u32, i32, u32),
+    Sky(u32, u32),
+}
+
+impl Renderer {
+    /// Raio do mapa de sombra quando o pack tem passe de sombra e os gbuffers estão ativos.
+    fn shadowpack_distance(&self) -> Option<f32> {
+        self.shaderpack.as_ref().filter(|p| p.has_gbuffers() && p.has_shadow()).map(|p| p.shadow_distance())
+    }
+
+    /// Mundo pelos gbuffers do shaderpack (etapa 2): opacos, cópia da profundidade, deferred e translúcidos,
+    /// tudo nos colortex. Devolve os uniforms do quadro para o composite.
+    fn world_pack(&mut self, enc: &mut wgpu::CommandEncoder, f: &Frame, aspect: f32, target: &wgpu::TextureView, l: &PackLists) -> crate::shaderpack::uniforms::FrameUniforms {
+        use crate::shaderpack::{Kind, PipeKey};
+        let cam = f.cam;
+        let sky = f.sky;
+        let view = cam.view.unwrap_or_else(|| Mat4::look_to_rh(cam.eye, cam.forward(), Vec3::Y));
+        let far = cam.view_distance * std::f32::consts::SQRT_2;
+        let proj = Mat4::perspective_rh_gl(cam.fov_deg.to_radians(), aspect, 0.05, far);
+        let rot_view = cam.sky_view();
+        let inputs = f.shader.copied().unwrap_or_default();
+        let device = &self.device;
+        let queue = &self.queue;
+        let pack = self.shaderpack.as_mut().expect("shaderpack");
+        let u = pack.frame_uniforms(view * Mat4::from_translation(cam.eye), proj, cam.eye, sky.fog_color, sky.fog_world, inputs);
+        pack.gb_begin(device, queue, &sky.lightmap, u);
+        let shadow_on = pack.has_shadow();
+        if shadow_on {
+            pack.shadow_ensure(device);
+        }
+        let shadow_m = if shadow_on { pack.shadow_matrices(cam.eye) } else { None };
+
+        let blocks_view = self.blocks_tex.create_view(&Default::default());
+        let custom_views: HashMap<u32, wgpu::TextureView> = l
+            .dynamic
+            .iter()
+            .chain(l.particles.iter())
+            .filter_map(|(t, _, _)| match t {
+                Tex::Custom(id) => Some(id & !(ADDITIVE | DITHER)),
+                _ => None,
+            })
+            .filter_map(|id| self.custom.get(&id).map(|c| (id, c.texture.create_view(&Default::default()))))
+            .collect();
+        let main_of = |t: Tex| -> Option<(&wgpu::TextureView, bool, u64)> {
+            match t {
+                Tex::Blocks => Some((&blocks_view, true, 1)),
+                Tex::Custom(id) => custom_views.get(&(id & !(ADDITIVE | DITHER))).map(|v| (v, false, 0x1_0000_0000 | (id & !(ADDITIVE | DITHER)) as u64)),
+                Tex::Ui => None,
+            }
+        };
+        let mut opaque: Vec<(crate::shaderpack::GbCmd, PackGeo)> = Vec::new();
+        let mut translucent: Vec<(crate::shaderpack::GbCmd, PackGeo)> = Vec::new();
+        let mut push = |list: &mut Vec<(crate::shaderpack::GbCmd, PackGeo)>, key: PipeKey, mv: Mat4, p: Mat4, main: Option<(&wgpu::TextureView, bool, u64)>, geo: PackGeo| {
+            if !pack.gb_ensure(device, key) {
+                return;
+            }
+            let m = main.map(|(v, atlas, _)| (v, atlas));
+            let id = main.map_or(0, |m| m.2);
+            if let Some(c) = pack.gb_cmd(device, queue, key, mv, p, m, id, &self.depth) {
+                list.push((c, geo));
+            }
+        };
+        // Céu: cada desenho com o próprio modelo e o alcance (`far_mul`) dele, sem a translação do olho.
+        let sky_cmd = |which: u8, list: &mut Vec<_>, push: &mut dyn FnMut(&mut Vec<_>, PipeKey, Mat4, Mat4, Option<(&wgpu::TextureView, bool, u64)>, PackGeo)| {
+            for (n, (w, d)) in l.sky.iter().enumerate() {
+                if *w != which || !d.color_write {
+                    continue;
+                }
+                let kind = match d.tex {
+                    SkyTex::White => Kind::Sky,
+                    SkyTex::Clouds => Kind::Clouds,
+                    SkyTex::Rain | SkyTex::Snow => Kind::Weather,
+                    _ => Kind::SkyTextured,
+                };
+                let blend = d.blend.base();
+                let key = PipeKey { kind, blend, depth_test: d.depth_test, depth_write: d.depth_write };
+                let p = Mat4::perspective_rh_gl(cam.fov_deg.to_radians(), aspect, 0.05, d.far(cam.view_distance));
+                let main = self.sky_views.get(&d.tex).map(|v| (v, false, 0x2_0000_0000 | d.tex.key()));
+                push(list, key, rot_view * d.model, p, main, PackGeo::Sky(l.sky_range[n].0, l.sky_range[n].1));
+            }
+        };
+        // Mapa de sombra: terreno opaco, depois a água (o shadowtex1 fica sem ela).
+        let mut shadow_opaque = Vec::new();
+        let mut shadow_water = Vec::new();
+        if let Some((smv, sp)) = shadow_m {
+            for layer in 0..4 {
+                if l.shadow_layers[layer].1 > 0 {
+                    let list = if layer == 3 { &mut shadow_water } else { &mut shadow_opaque };
+                    push(list, PipeKey::new(Kind::Shadow), smv, sp, main_of(Tex::Blocks), PackGeo::ShadowTerrain(layer));
+                }
+            }
+        }
+        sky_cmd(0, &mut opaque, &mut push);
+        for (layer, kind) in [(0, Kind::Solid), (1, Kind::CutoutMip), (2, Kind::Cutout)] {
+            if l.layers[layer].1 > 0 {
+                push(&mut opaque, PipeKey::new(kind), view, proj, main_of(Tex::Blocks), PackGeo::Terrain(layer));
+            }
+        }
+        for (tex, translucent, g) in l.dynamic {
+            if !translucent {
+                push(&mut opaque, PipeKey::new(Kind::Entities), view, proj, main_of(*tex), PackGeo::Mesh(g.first, g.base, g.count));
+            }
+        }
+        for (tex, no_depth, g) in l.particles {
+            let key = PipeKey { depth_test: !no_depth, ..PipeKey::new(Kind::Particles) };
+            push(&mut opaque, key, view, proj, main_of(*tex), PackGeo::Mesh(g.first, g.base, g.count));
+        }
+        sky_cmd(1, &mut opaque, &mut push);
+        if l.layers[3].1 > 0 {
+            push(&mut translucent, PipeKey::new(Kind::Water), view, proj, main_of(Tex::Blocks), PackGeo::Terrain(3));
+        }
+        for (tex, is_translucent, g) in l.dynamic {
+            if *is_translucent {
+                let add = matches!(tex, Tex::Custom(id) if id & ADDITIVE != 0);
+                let key = PipeKey { blend: if add { 3 } else { 1 }, ..PipeKey::new(Kind::EntitiesTranslucent) };
+                push(&mut translucent, key, view, proj, main_of(*tex), PackGeo::Mesh(g.first, g.base, g.count));
+            }
+        }
+        sky_cmd(2, &mut translucent, &mut push);
+        drop(push);
+
+        let pack = self.shaderpack.as_ref().expect("shaderpack");
+        if !shadow_opaque.is_empty() || !shadow_water.is_empty() {
+            if let Some(mut pass) = pack.shadow_pass(enc, true) {
+                self.pack_draw(&mut pass, &shadow_opaque, l);
+            }
+            pack.shadow_copy_opaque(enc);
+            if !shadow_water.is_empty() {
+                if let Some(mut pass) = pack.shadow_pass(enc, false) {
+                    self.pack_draw(&mut pass, &shadow_water, l);
+                }
+            }
+        }
+        // Limpeza: colortex com `Clear` (gcolor na cor da neblina) e a profundidade.
+        pack.clear_buffers(enc, Some(sky.fog_color));
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("pack profundidade"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        // `prepare` antes de tudo (o OptiFine roda depois da limpeza, antes do céu).
+        let pack = self.shaderpack.as_mut().expect("shaderpack");
+        pack.run_phase(&self.device, &self.queue, enc, &self.depth, target, &u, crate::shaderpack::post::Phase::Prepare);
+        self.pack_passes(enc, &opaque, l);
+        let pack = self.shaderpack.as_mut().expect("shaderpack");
+        pack.gb_copy_depth(&self.device, enc, &self.depth_tex);
+        pack.run_phase(&self.device, &self.queue, enc, &self.depth, target, &u, crate::shaderpack::post::Phase::Deferred);
+        self.pack_passes(enc, &translucent, l);
+        u
+    }
+
+    /// Grava uma lista de desenhos num passe já aberto.
+    fn pack_draw(&self, pass: &mut wgpu::RenderPass, cmds: &[(crate::shaderpack::GbCmd, PackGeo)], l: &PackLists) {
+        let pack = self.shaderpack.as_ref().expect("shaderpack");
+    for (c, geo) in cmds {
+        let Some(pipe) = pack.gb_pipeline(c.key) else { continue };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &c.bg0, &c.offsets);
+        let Some((bgf, bgv)) = pack.gb_groups_for(&self.device, c.key, c.main.as_ref().map(|(v, a)| (v, *a)), c.main_id, &self.depth) else { continue };
+        pass.set_bind_group(1, &bgf, &[]);
+        pass.set_bind_group(2, &bgv, &[]);
+        match *geo {
+            PackGeo::Terrain(_) | PackGeo::ShadowTerrain(_) => {
+                let (first, count) = match *geo {
+                    PackGeo::Terrain(layer) => l.layers[layer],
+                    PackGeo::ShadowTerrain(layer) => l.shadow_layers[layer],
+                    _ => unreachable!(),
+                };
+                pass.set_vertex_buffer(0, self.sec_vb.buf.slice(..));
+                pass.set_index_buffer(self.sec_ib.buf.slice(..), wgpu::IndexFormat::Uint32);
+                if self.multi_draw {
+                    pass.multi_draw_indexed_indirect(&self.indirect.buf, first as u64 * 20, count);
+                } else {
+                    for a in &l.args[first as usize..(first + count) as usize] {
+                        pass.draw_indexed(a[2]..a[2] + a[0], a[3] as i32, 0..1);
+                    }
+                }
+            }
+            PackGeo::Mesh(first, base, count) => {
+                let (Some(v), Some(i)) = (l.geo.mesh_v.slice(&self.geo_buf.buf), l.geo.mesh_i.slice(&self.geo_buf.buf)) else {
+                    debug_assert!(count == 0, "malha do pack sem região no lote");
+                    return;
+                };
+                pass.set_vertex_buffer(0, v);
+                pass.set_index_buffer(i, wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(first..first + count, base, 0..1);
+            }
+            PackGeo::Sky(first, count) => {
+                let Some(v) = l.geo.sky.slice(&self.geo_buf.buf) else {
+                    debug_assert!(count == 0, "céu do pack sem região no lote");
+                    return;
+                };
+                pass.set_vertex_buffer(0, v);
+                pass.draw(first..first + count, 0..1);
+            }
+        }
+    }
+    }
+
+    /// Grava os desenhos, um passe por sequência com os mesmos buffers de saída.
+    fn pack_passes(&self, enc: &mut wgpu::CommandEncoder, cmds: &[(crate::shaderpack::GbCmd, PackGeo)], l: &PackLists) {
+        let pack = self.shaderpack.as_ref().expect("shaderpack");
+        let mut i = 0;
+        while i < cmds.len() {
+            let targets = pack.gb_targets(cmds[i].0.key);
+            let mut j = i + 1;
+            while j < cmds.len() && pack.gb_targets(cmds[j].0.key) == targets {
+                j += 1;
+            }
+            let atts = pack.gb_attachments(&targets);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pack gbuffers"),
+                color_attachments: &atts,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.pack_draw(&mut pass, &cmds[i..j], l);
+            drop(pass);
+            i = j;
+        }
+    }
+
+    /// Nomes, brilho aditivo e mira por cima do resultado do pack (pipelines do jogo, na tela).
+    fn pack_overlays(&self, enc: &mut wgpu::CommandEncoder, f: &Frame, target: &wgpu::TextureView, glow: &[(Tex, bool, FrameGeom)], overlay: &[(Tex, bool, FrameGeom)], labels: &[(Tex, bool, FrameGeom)], geo: &GeoQuadro) {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("pack sobreposições"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        for (list, pipe) in [(glow, &self.additive_alpha), (overlay, &self.label_nodepth), (labels, &self.translucent)] {
+            pass.set_pipeline(pipe);
+            for (tex, _, g) in list {
+                if let Some(bg) = self.bind_group(*tex) {
+                    pass.set_bind_group(0, bg, &[]);
+                    self.draw_mesh(&mut pass, g, &geo);
+                }
+            }
+        }
+        if f.crosshair && f.hand.is_none() {
+            pass.set_bind_group(0, &self.ui_bg, &[]);
+            pass.set_pipeline(&self.overlay);
+            pass.set_vertex_buffer(0, self.crosshair.slice(..));
+            pass.draw(0..6, 0..1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{dispor_regioes, preencher_regioes, Regiao, SHADER};
+    use super::{dispor_regioes, draw_args_olho, preencher_regioes, Part, Regiao, SHADER};
+
+    /// As faixas viram desenhos na posição da parte dentro da arena (primeiro índice e vértice base).
+    #[test]
+    fn faixas_das_faces_caem_na_posicao_da_parte_na_arena() {
+        use crate::arena::Slice;
+        use mc_world::faces::Faces;
+        // Cubo agrupado: 6 índices por grupo, planos de um bloco em (0, 0, 0).
+        let faces = Faces { conta: [6, 6, 6, 6, 6, 6, 0], plano: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0] };
+        let p = Part { v: Slice { start: 1000, len: 24 }, i: Slice { start: 5000, len: 36 }, faces: Some(faces) };
+        let mut out = Vec::new();
+        // De cima, do sul e do leste: grupos 1, 3 e 5.
+        draw_args_olho(&p, Some([5.0, 5.0, 5.0]), &mut out);
+        assert_eq!(out, [[6, 1, 5006, 1000, 0], [6, 1, 5018, 1000, 0], [6, 1, 5030, 1000, 0]]);
+        out.clear();
+        // Sem olho (shaderpack) ou sem grupos: a parte inteira.
+        draw_args_olho(&p, None, &mut out);
+        let inteira = Part { faces: None, ..p };
+        draw_args_olho(&inteira, Some([5.0, 5.0, 5.0]), &mut out);
+        assert_eq!(out, [[36, 1, 5000, 1000, 0]; 2]);
+    }
 
     #[test]
     fn regioes_alinhadas_em_sequencia_sem_sobrepor() {
@@ -2319,11 +3447,73 @@ mod tests {
         }
     }
 
+    /// Clip (x, y) de volta para pixels de tela.
+    fn px(v: [f32; 4], w: f32, h: f32) -> (f32, f32) {
+        ((v[0] + 1.0) / 2.0 * w, (1.0 - v[1]) / 2.0 * h)
+    }
+
+    #[test]
+    fn mira_no_centro_da_gui_como_o_guiingame() {
+        // 1280x720 na escala 2: tela de GUI 640x360, mira em (313, 173) com 16 px -> (626, 346) a (658, 378).
+        let q = super::crosshair_vertices(1280, 720, 2.0);
+        let (x0, y0) = px(q[0], 1280.0, 720.0);
+        let (x1, y1) = px(q[2], 1280.0, 720.0);
+        assert!((x0 - 626.0).abs() < 1e-3 && (y0 - 346.0).abs() < 1e-3, "{x0} {y0}");
+        assert!((x1 - 658.0).abs() < 1e-3 && (y1 - 378.0).abs() < 1e-3, "{x1} {y1}");
+        // Tela ímpar na escala 3 (1001x701 -> GUI 334x234 pelo teto): (160, 110) x 3.
+        let q = super::crosshair_vertices(1001, 701, 3.0);
+        let (x0, y0) = px(q[0], 1001.0, 701.0);
+        assert!((x0 - 480.0).abs() < 1e-2 && (y0 - 330.0).abs() < 1e-2, "{x0} {y0}");
+    }
+
+    #[test]
+    fn mira_le_o_canto_16x16_do_icons() {
+        let q = super::crosshair_vertices(854, 480, 1.0);
+        let (ou, ov) = crate::ui::ICONS;
+        let (us, vs) = (crate::ui::UI_SIZE as f32, crate::ui::UI_H as f32);
+        assert_eq!((q[0][2], q[0][3]), (ou as f32 / us, ov as f32 / vs));
+        assert_eq!((q[2][2], q[2][3]), ((ou + 16) as f32 / us, (ov + 16) as f32 / vs));
+        // Dois triângulos que cobrem o quadro: a, b, c e a, c, d.
+        assert_eq!(q[0], q[3]);
+        assert_eq!(q[2], q[4]);
+    }
+
+    #[test]
+    fn formato_da_superficie_sem_vistas_nao_pede_view_formats() {
+        use super::surface_formats;
+        use wgpu::TextureFormat::*;
+        // Vulkan: superfície sRGB e a vista sem sRGB.
+        assert_eq!(surface_formats(&[Bgra8Unorm, Bgra8UnormSrgb], true), (Bgra8UnormSrgb, Bgra8Unorm));
+        // GL sem SURFACE_VIEW_FORMATS: o mesmo formato sem sRGB nos dois (o `configure` não pede vistas).
+        assert_eq!(surface_formats(&[Rgba8UnormSrgb, Rgba8Unorm], false), (Rgba8Unorm, Rgba8Unorm));
+        // Só sRGB disponível: abre com a vista igual à superfície.
+        assert_eq!(surface_formats(&[Rgba8UnormSrgb], false), (Rgba8UnormSrgb, Rgba8UnormSrgb));
+        // Sem sRGB na lista com vistas: a vista é o próprio formato.
+        assert_eq!(surface_formats(&[Bgra8Unorm], true), (Bgra8Unorm, Bgra8Unorm));
+    }
+
     /// Corpo de uma função WGSL (do `fn nome(` até a primeira `}`).
     fn corpo(nome: &str) -> &'static str {
         let inicio = SHADER.find(&format!("fn {nome}(")).expect("função no shader");
         let resto = &SHADER[inicio..];
         &resto[..resto.find('}').unwrap() + 1]
+    }
+
+    /// A matriz do pontilhado é uma permutação de 0..15 (cada nível de cobertura acende um pixel a mais do bloco
+    /// 4x4) e as duas versões pontilhadas descartam pelo limiar dela.
+    #[test]
+    fn pontilhado_usa_a_matriz_de_bayer_inteira() {
+        let c = corpo("bayer4");
+        let lista = &c[c.find("array<f32, 16>(").unwrap() + 15..];
+        let mut v: Vec<u32> = lista[..lista.find(')').unwrap()].split(',').map(|n| n.trim().parse::<f32>().unwrap() as u32).collect();
+        v.sort_unstable();
+        assert_eq!(v, (0..16).collect::<Vec<u32>>());
+        for f in ["fs_cutout_dither", "fs_translucent_dither"] {
+            assert!(corpo(f).contains("i.color.a <= bayer4(i.clip.xy)"), "{f}");
+        }
+        use super::{is_dither, Tex, ADDITIVE, DITHER};
+        assert!(is_dither(Tex::Custom(7 | DITHER)) && !is_dither(Tex::Custom(7)) && !is_dither(Tex::Blocks));
+        assert_eq!(ADDITIVE & DITHER, 0);
     }
 
     #[test]

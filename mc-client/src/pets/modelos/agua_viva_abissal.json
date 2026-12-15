@@ -1,0 +1,28 @@
+{
+ "escala": 0.7,
+ "pecas": [
+  {"nome": "sino", "osso": "sino", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0.2, 0], "tamanho": [0.72, 0.26, 0.72], "brilho": 12, "grupo": "sino"},
+  {"nome": "topo", "osso": "sino", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0.38, 0], "tamanho": [0.54, 0.12, 0.54], "rot": [0, 45, 0], "brilho": 12, "grupo": "sino"},
+  {"nome": "coroa", "osso": "sino", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0.47, 0], "tamanho": [0.3, 0.07, 0.3], "brilho": 12, "grupo": "sino"},
+  {"nome": "nucleo", "osso": "sino", "visual": "bloco:minecraft:pearlescent_froglight", "centro": [0, 0.25, 0], "tamanho": [0.24, 0.24, 0.24], "rot": [-35.26, 0, 45], "brilho": 15},
+  {"nome": "borda", "osso": "sino", "visual": "bloco:minecraft:magenta_stained_glass", "centro": [0, 0.04, 0], "tamanho": [0.8, 0.06, 0.8], "brilho": 12, "grupo": "sino"},
+  {"nome": "braco_a", "osso": "sino", "visual": "item:minecraft:bubble_coral_fan", "centro": [0, -0.27, 0], "tamanho": [0.38, 0.6, 0.38], "rot": [0, 45, 180], "pivo": [0, 0.02, 0], "brilho": 14, "grupo": "braco"},
+  {"nome": "braco_b", "osso": "sino", "visual": "item:minecraft:bubble_coral_fan", "centro": [0, -0.27, 0], "tamanho": [0.38, 0.6, 0.38], "rot": [0, -45, 180], "pivo": [0, 0.02, 0], "brilho": 14, "grupo": "braco"},
+  {"nome": "t1s1", "osso": "t1s1", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.08, 0.3, 0.08], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t1s2", "osso": "t1s2", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.07, 0.3, 0.07], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t1s3", "osso": "t1s3", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.06, 0.3, 0.06], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t1s4", "osso": "t1s4", "visual": "bloco:minecraft:sea_lantern", "centro": [0, 0, 0], "tamanho": [0.075, 0.075, 0.075], "brilho": 15, "grupo": "ponta"},
+  {"nome": "t2s1", "osso": "t2s1", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.08, 0.3, 0.08], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t2s2", "osso": "t2s2", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.07, 0.3, 0.07], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t2s3", "osso": "t2s3", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.06, 0.3, 0.06], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t2s4", "osso": "t2s4", "visual": "bloco:minecraft:sea_lantern", "centro": [0, 0, 0], "tamanho": [0.075, 0.075, 0.075], "brilho": 15, "grupo": "ponta"},
+  {"nome": "t3s1", "osso": "t3s1", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.08, 0.3, 0.08], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t3s2", "osso": "t3s2", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.07, 0.3, 0.07], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t3s3", "osso": "t3s3", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.06, 0.3, 0.06], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t3s4", "osso": "t3s4", "visual": "bloco:minecraft:sea_lantern", "centro": [0, 0, 0], "tamanho": [0.075, 0.075, 0.075], "brilho": 15, "grupo": "ponta"},
+  {"nome": "t4s1", "osso": "t4s1", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.08, 0.3, 0.08], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t4s2", "osso": "t4s2", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.07, 0.3, 0.07], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t4s3", "osso": "t4s3", "visual": "bloco:minecraft:light_blue_stained_glass", "centro": [0, 0, 0], "tamanho": [0.06, 0.3, 0.06], "rot": [90, 0, 0], "brilho": 13, "grupo": "tentaculo"},
+  {"nome": "t4s4", "osso": "t4s4", "visual": "bloco:minecraft:sea_lantern", "centro": [0, 0, 0], "tamanho": [0.075, 0.075, 0.075], "brilho": 15, "grupo": "ponta"}
+ ]
+}

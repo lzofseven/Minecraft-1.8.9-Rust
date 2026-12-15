@@ -171,22 +171,21 @@ fn enchantments(s: &Slot) -> Vec<(u8, i32)> {
         .collect()
 }
 
-/// Linhas da dica que entram na busca (`ItemStack.getTooltip`): nome, encantamentos e lore.
+/// Linhas da dica que entram na busca (`ItemStack.getTooltip`): nome, `addInformation` (poção), encantamentos na ordem
+/// do NBT e lore.
 pub fn tooltip_text(s: &Slot, lang: &Lang) -> Vec<String> {
     let mut lines = crate::gui_container::item_tooltip(s, lang);
-    for (id, lvl) in enchantments(s) {
-        if let Some(n) = crate::enchant::translated_name(id, lvl) {
-            lines.insert(1, n);
-        }
-    }
+    let at = lines.len() - s.lore().len();
+    let ench: Vec<String> = enchantments(s).into_iter().filter_map(|(id, lvl)| crate::enchant::translated_name(id, lvl)).collect();
+    lines.splice(at..at, ench);
     lines
 }
 
 // ---------------------------------------------------------------- geometria
 
-/// guiLeft/guiTop: no centro mesmo com efeitos de poção (sem o deslocamento do `InventoryEffectRenderer`).
-fn frame(_inv: &Inventory, w: f32, h: f32) -> (i32, i32) {
-    let left = (w as i32 - XS) / 2;
+/// guiLeft/guiTop; com efeitos de poção o `InventoryEffectRenderer` desloca a tela.
+fn frame(inv: &Inventory, w: f32, h: f32) -> (i32, i32) {
+    let left = inv.effect_left(w as i32, XS);
     (left, ((h as i32) - YS) / 2)
 }
 
@@ -683,6 +682,10 @@ fn generic_key(inv: &mut Inventory, ev: &KeyEvent, lw: i32, hover: Option<usize>
     }
     if let Some(s) = hover.filter(|s| shown_stack(inv, *s).is_some()) {
         if lw == inv.binds.drop {
+            let first = if selected() == INVENTORY_TAB { 36 } else { 45 };
+            if s.checked_sub(first).and_then(|i| inv.locked_hotbar.get(i)) == Some(&true) {
+                return true;
+            }
             handle_click(inv, Some(s), s as i32, if ev.ctrl { 1 } else { 0 }, 4);
         }
     }
@@ -820,7 +823,7 @@ pub fn draw(inv: &mut Inventory, ui: &mut UiBatch, w: f32, h: f32, icons: &HashM
     } else if let Some(s) = hovered.and_then(|i| if tab == INVENTORY_TAB && i == BIN { None } else { shown_stack(inv, i) }) {
         gui::tooltip(ui, &tooltip_lines(&s, tab, lang), mx, my, w as i32, h as i32);
     }
-    inv.draw_effects(ui, l, t);
+    inv.draw_effects(ui, l, t, XS, w as i32);
     // Dicas das abas e da lixeira.
     let over_tab = |tab: usize| {
         let (j, k) = tab_origin(tab);

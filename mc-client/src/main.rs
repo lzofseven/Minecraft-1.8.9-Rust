@@ -1,20 +1,33 @@
 // Windows: sem janela de console no executável final (veja `winapp`).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod alloc_count;
 mod achievement_toast;
 mod atmosphere;
+mod aura;
+mod buraco_negro;
+mod explosao;
+mod abate;
 mod auth;
 mod block_physics;
 mod border;
-mod camera;
+mod diag_cliques;
+mod caixa_preta;
 mod captura;
+mod ping_tab;
+mod cama;
+mod rastro_falha;
+mod camera;
 mod banner;
 mod chat;
 mod chat_gui;
+mod chat_persist;
 mod desktop;
 mod gen_chat_tables;
 mod snbt;
 mod culling;
+mod datas;
 mod debug_overlay;
 mod demo;
 mod entities;
@@ -29,6 +42,7 @@ mod gen_banner;
 mod gen_debug;
 mod gen_mapcolors;
 mod gen_hud;
+mod gen_potions;
 mod gen_item_flags;
 mod gui;
 mod hud;
@@ -36,7 +50,11 @@ mod hud_stats;
 mod hud_track;
 mod interact;
 mod container_net;
+mod controle;
 mod containers;
+mod connected_textures;
+mod custom_sky;
+mod properties;
 mod enchant;
 mod gen_container_items;
 mod gen_containers;
@@ -46,11 +64,23 @@ mod gui_creative;
 mod gui_special;
 mod inventory;
 mod item_use;
+mod keybind;
 mod lang;
 mod msa;
 mod setup;
-mod visuals;
 mod winapp;
+mod lzcfg;
+mod lzmods;
+mod lzfeatures;
+mod lzhud;
+mod lzmenu;
+mod lzopts;
+mod optionsof;
+mod vidro;
+mod mush;
+mod mush_busca;
+mod mush_jogos;
+mod mush_perfil;
 mod maps;
 mod menu;
 // Modelos gerados de todos os mobs; parte ainda sem pose/desenho (HANDOFF-mobs.md).
@@ -70,19 +100,28 @@ mod mth;
 mod naovivas;
 mod net;
 mod particles;
+mod pets;
+mod spot;
+mod spot_gui;
+mod spot_nativo;
 mod pack_screen;
 mod packs;
 mod physics;
+mod rota;
 mod potion;
 mod rain;
+mod replay;
 mod res;
 mod server_pack;
+mod sessao;
 mod settings;
+mod shaderpacks;
 mod skins;
 mod sound;
 mod tab_list;
 mod test_world;
 mod tile_entities;
+mod waypoints;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -95,6 +134,7 @@ const USAGE: &str = "uso:
   mc-client [play] [servidor[:porta]] [--session auth.json | --offline [--name NOME]] [--jar minecraft-1.8.9.jar]
     sem --session/--offline: a conta salva (tela \"Conta\" no menu principal)
   mc-client --test-world --offline   (mundo plano local, sem rede; ver MINE_RS_TEST_* em test_world.rs)
+  mc-client --spotify-login          (autoriza o Spotify da Caixa de Som no navegador e guarda o login)
   mc-client ping <servidor[:porta]>
   mc-client join <servidor[:porta]> [--session auth.json | --offline] [--name NOME]   (teste sem janela, 30 s)";
 
@@ -142,7 +182,7 @@ async fn ping(addr: &str) -> Result<(), BoxErr> {
 
 /// Entra sem janela por 30 s e mostra o que chegou (útil para testar rede e chunks).
 fn join_headless(addr: &str, name: &str, session: Option<auth::Session>) -> Result<(), BoxErr> {
-    let n = net::start(addr.to_string(), name.to_string(), session, 8);
+    let n = net::start(addr.to_string(), name.to_string(), session, false);
     let deadline = Instant::now() + Duration::from_secs(30);
     let (mut columns, mut sections, mut blocks) = (0usize, 0usize, 0usize);
     let mut world = mc_world::World::new(true);
@@ -183,6 +223,7 @@ fn join_headless(addr: &str, name: &str, session: Option<auth::Session>) -> Resu
 
 fn main() {
     winapp::init();
+    rastro_falha::instalar();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let positional: Vec<&str> = {
         let mut v = Vec::new();
@@ -198,6 +239,11 @@ fn main() {
         }
         v
     };
+
+    // `--spotify-login`: só a autorização do Spotify da Caixa de Som, pelo terminal (sem abrir o jogo).
+    if args.iter().any(|a| a == "--spotify-login") {
+        std::process::exit(spot_nativo::login_no_terminal());
+    }
 
     let res: Result<(), BoxErr> = match positional.as_slice() {
         ["ping", addr] => tokio::runtime::Runtime::new().map_err(Into::into).and_then(|rt| rt.block_on(ping(addr))),

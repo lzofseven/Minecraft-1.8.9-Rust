@@ -21,9 +21,34 @@ pub struct SkinRef {
     pub cape: Option<String>,
 }
 
-/// Só baixa do servidor de texturas da Mojang (a URL vem do servidor do jogo).
+/// `YggdrasilMinecraftSessionService.isWhitelistedDomain` (authlib 1.5.21): só baixa de hosts que terminam em
+/// `.minecraft.net` ou `.mojang.com` (a URL vem do servidor do jogo).
 fn allowed(url: &str) -> bool {
-    ["http://textures.minecraft.net/", "https://textures.minecraft.net/"].iter().any(|p| url.starts_with(p))
+    let Some(rest) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    [".minecraft.net", ".mojang.com"].iter().any(|d| host.ends_with(d)) || host == OPTIFINE_CAPE_HOST
+}
+
+const OPTIFINE_CAPE_HOST: &str = "s.optifine.net";
+
+/// Capa do OptiFine pelo nome (`CapeUtils.downloadCape`); `None` se o nome não é um nick válido.
+pub fn optifine_cape_url(name: &str) -> Option<String> {
+    (!name.is_empty() && name.len() <= 16 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| format!("http://{OPTIFINE_CAPE_HOST}/capes/{name}.png"))
+}
+
+/// `CapeUtils.parseCape`: a capa vai para o canto de cima de uma tela 64x32 (dobrada até caber), o resto transparente.
+fn optifine_cape_canvas(img: RgbaImage) -> RgbaImage {
+    let (mut w, mut h) = (64u32, 32u32);
+    while w < img.width() || h < img.height() {
+        w *= 2;
+        h *= 2;
+    }
+    let mut out = RgbaImage::new(w, h);
+    image::imageops::replace(&mut out, &img, 0, 0);
+    out
 }
 
 /// Base64 padrão (com ou sem `=`); ignora espaços e quebras de linha.
@@ -175,6 +200,10 @@ fn download(url: &str, dir: &std::path::Path, raw: bool) -> Option<RgbaImage> {
     let mut buf = Vec::new();
     resp.into_reader().take(1 << 20).read_to_end(&mut buf).ok()?;
     let img = decode(&buf, raw)?;
+    if url.contains(OPTIFINE_CAPE_HOST) {
+        // Sem cache em disco: a capa do OptiFine muda pelo editor e o "Recarregar capa" baixa de novo.
+        return Some(optifine_cape_canvas(img));
+    }
     if let Some(path) = cache_path(dir, url) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -230,6 +259,8 @@ pub struct Textures {
     pub banners: crate::banner::BannerTextures,
     dir: std::path::PathBuf,
     white: Option<u32>,
+    /// URL da capa OptiFine de cada nome já visto (`cape_by_name`): montada uma vez, não a cada quadro.
+    optifine_urls: HashMap<String, Option<std::sync::Arc<str>>>,
 }
 
 impl Default for Textures {
@@ -247,6 +278,7 @@ impl Default for Textures {
             banners: Default::default(),
             dir: cache_dir(),
             white: None,
+            optifine_urls: HashMap::new(),
         }
     }
 }
@@ -350,6 +382,30 @@ impl Textures {
         self.download_texture(url, true)
     }
 
+    /// Capa como o `AbstractClientPlayer.getLocationCape` do OptiFine: a do OptiFine quando ela existe (baixada),
+    /// senão a da Mojang. Enquanto a do OptiFine baixa (ou se não existe), aparece a da Mojang.
+    fn cape_optifine_first(&mut self, optifine: Option<&str>, mojang: Option<&str>) -> Option<u32> {
+        optifine.and_then(|u| self.cape(u)).or_else(|| mojang.and_then(|u| self.cape(u)))
+    }
+
+    /// `cape_optifine_first` com a capa OptiFine do nome (`None`: só a da Mojang). Chamado a cada quadro por
+    /// jogador desenhado: depois da primeira vez a URL sai do mapa, sem alocar.
+    pub fn cape_by_name(&mut self, name: Option<&str>, mojang: Option<&str>) -> Option<u32> {
+        let optifine = name.and_then(|n| {
+            if !self.optifine_urls.contains_key(n) {
+                self.optifine_urls.insert(n.to_string(), optifine_cape_url(n).map(std::sync::Arc::from));
+            }
+            self.optifine_urls.get(n).cloned().flatten()
+        });
+        self.cape_optifine_first(optifine.as_deref(), mojang)
+    }
+
+    /// Esquece a textura baixada (o "Recarregar capa"): o próximo pedido baixa de novo.
+    pub fn forget(&mut self, url: &str) {
+        self.skins.remove(url);
+        self.images.remove(url);
+    }
+
     fn download_texture(&mut self, url: &str, raw: bool) -> Option<u32> {
         match self.skins.get(url) {
             Some(SkinState::Ready(id)) => return Some(*id),
@@ -432,6 +488,21 @@ mod tests {
     }
 
     #[test]
+    fn dominios_aceitos_como_na_authlib() {
+        assert!(allowed("http://textures.minecraft.net/texture/abc"));
+        assert!(allowed("https://textures.minecraft.net/texture/abc"));
+        assert!(allowed("http://textures.mojang.com/x.png"));
+        assert!(allowed("http://TEXTURES.minecraft.net:80/texture/abc"));
+        // O domínio tem que ser o fim do host, não um pedaço do caminho ou de outro host.
+        assert!(!allowed("http://minecraft.net.evil.com/texture/abc"));
+        assert!(!allowed("http://evil.com/textures.minecraft.net/abc"));
+        assert!(!allowed("http://evil.com#.minecraft.net"));
+        assert!(!allowed("http://user@evil.com/.minecraft.net"));
+        assert!(!allowed("file:///etc/passwd"));
+        assert!(!allowed("ftp://textures.minecraft.net/a"));
+    }
+
+    #[test]
     fn base64_roundtrip() {
         assert_eq!(base64_decode("TWFu").unwrap(), b"Man");
         assert_eq!(base64_decode("TWE=").unwrap(), b"Ma");
@@ -501,5 +572,46 @@ mod clamp_tests {
         assert!(texture_clamp(br#"{ "texture": { "clamp": true } }"#));
         assert!(!texture_clamp(br#"{ "texture": { "blur": true } }"#));
         assert!(!texture_clamp(b"nao e json"));
+    }
+}
+
+#[cfg(test)]
+mod capa_optifine_tests {
+    use super::*;
+
+    /// Chamado a cada quadro: a URL de cada nome é montada uma vez; nome inválido fica guardado como sem capa.
+    #[test]
+    fn capa_por_nome_guarda_a_url() {
+        let mut t = Textures { dir: std::path::PathBuf::from("/nao/existe"), ..Default::default() };
+        for _ in 0..3 {
+            assert_eq!(t.cape_by_name(Some("lzofseven"), None), None);
+            assert_eq!(t.cape_by_name(Some("a/../b"), None), None);
+        }
+        assert_eq!(t.optifine_urls.len(), 2);
+        assert_eq!(t.optifine_urls["lzofseven"].as_deref(), Some("http://s.optifine.net/capes/lzofseven.png"));
+        assert_eq!(t.optifine_urls["a/../b"], None);
+    }
+
+    #[test]
+    fn url_e_host_da_capa_optifine() {
+        let u = optifine_cape_url("lzofseven").unwrap();
+        assert_eq!(u, "http://s.optifine.net/capes/lzofseven.png");
+        assert!(allowed(&u));
+        assert!(!allowed("http://s.optifine.net.evil.com/capes/x.png"));
+        assert!(!allowed("http://optifine.net/capes/x.png"));
+        assert_eq!(optifine_cape_url("a/../b"), None);
+        assert_eq!(optifine_cape_url(""), None);
+        assert_eq!(optifine_cape_url("nomeComMaisDe16chars"), None);
+    }
+
+    #[test]
+    fn capa_optifine_vai_para_o_canto_da_tela() {
+        let mut img = RgbaImage::new(46, 22);
+        img.put_pixel(45, 21, image::Rgba([1, 2, 3, 255]));
+        let c = optifine_cape_canvas(img);
+        assert_eq!((c.width(), c.height()), (64, 32));
+        assert_eq!(c.get_pixel(45, 21).0, [1, 2, 3, 255]);
+        assert_eq!(c.get_pixel(63, 31).0[3], 0);
+        assert_eq!(optifine_cape_canvas(RgbaImage::new(92, 44)).dimensions(), (128, 64));
     }
 }

@@ -1,7 +1,5 @@
 //! Chunks no formato de rede da 1.8 e o mundo carregado no cliente.
 
-use std::collections::{HashMap, HashSet};
-
 use mc_protocol::{Reader, Result};
 
 use crate::mesh::{Padded, BORDER};
@@ -113,10 +111,10 @@ pub struct Column {
 
 #[derive(Default)]
 pub struct World {
-    pub columns: HashMap<(i32, i32), Column>,
+    pub columns: crate::Mapa<(i32, i32), Column>,
     pub has_sky: bool,
     /// Seções (cx, sy, cz) que precisam de malha nova.
-    pub dirty: HashSet<(i32, i32, i32)>,
+    pub dirty: crate::Conjunto<(i32, i32, i32)>,
     /// Colunas descarregadas desde a última leitura.
     pub removed: Vec<(i32, i32)>,
     /// Muda quando os biomas de alguma coluna mudam (invalida caches de mistura de cor/céu).
@@ -175,9 +173,7 @@ impl World {
                 self.dirty.insert((c.x, y, c.z));
             }
         }
-        for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            self.mark_present(c.x + dx, c.z + dz);
-        }
+        self.mark_column_neighbors(c.x, c.z);
     }
 
     /// `Chunk.getBiome` sem gerador: bioma da coluna, ou planície (1) enquanto o servidor não mandou
@@ -216,9 +212,13 @@ impl World {
             self.removed.push((cx, cz));
             self.biome_rev = self.biome_rev.wrapping_add(1);
             self.dirty.retain(|k| (k.0, k.2) != (cx, cz));
-            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                self.mark_present(cx + dx, cz + dz);
-            }
+            self.mark_column_neighbors(cx, cz);
+        }
+    }
+
+    fn mark_column_neighbors(&mut self, cx: i32, cz: i32) {
+        for (dx, dz) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+            self.mark_present(cx + dx, cz + dz);
         }
     }
 
@@ -251,15 +251,17 @@ impl World {
         }
         sec.as_mut().unwrap().blocks[Section::index(x & 15, y & 15, z & 15)] = state;
 
-        let (cx, sy, cz) = (x >> 4, y >> 4, z >> 4);
-        self.dirty.insert((cx, sy, cz));
-        let (lx, ly, lz) = (x & 15, y & 15, z & 15);
-        if lx == 0 { self.dirty.insert((cx - 1, sy, cz)); }
-        if lx == 15 { self.dirty.insert((cx + 1, sy, cz)); }
-        if lz == 0 { self.dirty.insert((cx, sy, cz - 1)); }
-        if lz == 15 { self.dirty.insert((cx, sy, cz + 1)); }
-        if ly == 0 && sy > 0 { self.dirty.insert((cx, sy - 1, cz)); }
-        if ly == 15 && sy < 15 { self.dirty.insert((cx, sy + 1, cz)); }
+        // O canto de uma textura conectada também depende dos vizinhos diagonais.
+        let (x0, x1) = ((x - 1) >> 4, (x + 1) >> 4);
+        let (y0, y1) = (((y - 1) >> 4).max(0), ((y + 1) >> 4).min(15));
+        let (z0, z1) = ((z - 1) >> 4, (z + 1) >> 4);
+        for cx in x0..=x1 {
+            for sy in y0..=y1 {
+                for cz in z0..=z1 {
+                    self.dirty.insert((cx, sy, cz));
+                }
+            }
+        }
     }
 
     /// Cópia da seção com `BORDER` blocos de borda para gerar malha fora da thread principal.

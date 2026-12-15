@@ -4,8 +4,8 @@
 
 use mc_render::sky::{self, Effects, FogIn, FogMode, Medium, SkyWorld};
 use glam::{Mat4, Vec3};
-use mc_render::skygeo::{cloud_draws, sky_draws, weather_draws, CloudFrame, SkyFrame, WeatherFrame, WeatherWorld};
-use mc_render::{Sky, SkyDraw};
+use mc_render::skygeo::{cloud_draws, sky_draws, weather_draws, CloudFrame, SkyFrame, SkyList, WeatherFrame, WeatherWorld};
+use mc_render::Sky;
 use mc_world::blocks::BlockTable;
 use mc_world::chunk::Section;
 use mc_world::World;
@@ -47,10 +47,12 @@ pub struct FrameIn {
 
 pub struct FrameOut {
     pub sky: Sky,
-    pub sky_draws: Vec<SkyDraw>,
+    pub sky_draws: SkyList,
     /// Chuva e neve (`renderRainSnow`).
-    pub weather_draws: Vec<SkyDraw>,
-    pub late_draws: Vec<SkyDraw>,
+    pub weather_draws: SkyList,
+    pub late_draws: SkyList,
+    /// `World.getSkyColor` (o `skyColor` dos shaderpacks).
+    pub sky_color: [f32; 3],
 }
 
 /// O mundo carregado visto por `renderRainSnow`.
@@ -81,9 +83,22 @@ impl WeatherWorld for Ww<'_> {
     }
 }
 
+/// Uniforme de névoa do renderizador (início, fim, densidade, modo). `desligada`: w = -1 desliga a nossa, mas
+/// início/fim ficam valendo (o gl_Fog dos shaderpacks lê).
+fn fog_uniform(m: FogMode, desligada: bool) -> [f32; 4] {
+    let mut v = match m {
+        FogMode::Linear { start, end } => [start, end, 0.0, 0.0],
+        FogMode::Exp { density } => [0.0, 1.0, density, 1.0],
+    };
+    if desligada {
+        v[3] = -1.0;
+    }
+    v
+}
+
 pub struct Atmosphere {
-    /// OptiFine do jogador: névoa, céu, nuvens e chuva desligados.
-    pub vis: crate::visuals::Visuals,
+    /// OptiFine/LzTweaks do jogador: névoa, céu, nuvens e chuva desligados.
+    pub vis: crate::lzcfg::Visuals,
     pub world: SkyWorld,
     /// Mistura de cor do céu em cache: (posição, raio, `World.biome_rev`) -> cor.
     blend: Option<((i32, i32, i32, i32, u32), i32)>,
@@ -99,11 +114,15 @@ pub struct Atmosphere {
     rng: u64,
     /// `EntityRenderer.rainSoundCounter`.
     rain_sound_counter: i32,
+    /// Listas de desenho do céu, da chuva e das nuvens altas devolvidas pelo quadro anterior (`reciclar`).
+    listas: [SkyList; 3],
+    /// Céu do pacote de recursos (`CustomSky` do OptiFine), recarregado com os recursos.
+    pub custom_sky: crate::custom_sky::CustomSky,
 }
 
 impl Default for Atmosphere {
     fn default() -> Self {
-        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, lm: None, flicker: 0.0, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0 }
+        Self { vis: Default::default(), world: SkyWorld { time: 6000, ..Default::default() }, blend: None, flicker: 0.0, lm: None, flicker_d: 0.0, fog1: 0.0, fog2: 0.0, cloud_ticks: 0, renderer_ticks: 0, rng: 0x2545F4914F6CDD1D, rain_sound_counter: 0, listas: Default::default(), custom_sky: Default::default() }
     }
 }
 
@@ -162,7 +181,7 @@ impl Atmosphere {
         if crate::test_world::ceu_ligado() {
             return;
         }
-        let f3 = self.world.light_table()[Self::light_at(world, x, y, z, self.world.skylight_subtracted(1.0)) as usize];
+        let f3 = self.world.light_table()[Self::light_at(world, x, y, z, Self::client_skylight_subtracted(&self.world)) as usize];
         let f4 = render_distance as f32 / 32.0;
         let f2 = f3 * (1.0 - f4) + f4;
         self.fog1 += (f2 - self.fog1) * 0.1;
@@ -180,6 +199,14 @@ impl Atmosphere {
     }
 
     /// `World.getLightFromNeighbors` sem a regra dos blocos que olham os vizinhos.
+    /// `skylightSubtracted` do `WorldClient`: só o construtor calcula (`calculateInitialSkylight`, com o `WorldInfo`
+    /// novo: hora 0, sem chuva); quem atualiza a cada tick é o `WorldServer`. No cliente ele fica o da hora 0 da
+    /// dimensão (0 na superfície), então ao pôr do sol a névoa NÃO escurece pela luz do local (o OptiFine rodado
+    /// mostra a névoa do pôr do sol com o brilho 1).
+    fn client_skylight_subtracted(w: &SkyWorld) -> i32 {
+        SkyWorld { dimension: w.dimension, flat: w.flat, ..Default::default() }.skylight_subtracted(1.0)
+    }
+
     fn light_at(world: &World, x: i32, y: i32, z: i32, subtracted: i32) -> i32 {
         if !(0..256).contains(&y) {
             return 15;
@@ -260,27 +287,46 @@ impl Atmosphere {
             smooth_brightness: self.fog2 + (self.fog1 - self.fog2) * pt,
             eye_y: i.feet[1],
         });
-        // ofFogType:3 tira a névoa do ar (a cegueira continua).
+        // mod_fog: na água e na lava vale a névoa do ar; ofFogType:3 tira a névoa do ar (a cegueira continua).
         let vis = self.vis;
-        let fog_medium = medium;
-        let no_fog = !vis.fog && fog_medium == Medium::Air && i.fx.blindness.is_none();
-        let enc = |m: FogMode| match m {
-            _ if no_fog => [0.0, 0.0, 0.0, -1.0],
-            FogMode::Linear { start, end } => [start, end, 0.0, 0.0],
-            FogMode::Exp { density } => [0.0, 1.0, density, 1.0],
+        let fog_medium = match medium {
+            Medium::Water if !vis.water_fog => Medium::Air,
+            Medium::Lava if !vis.lava_fog => Medium::Air,
+            m => m,
         };
+        let no_fog = !vis.fog && fog_medium == Medium::Air && i.fx.blindness.is_none();
         let (ex, ez) = (i.feet[0] as i32, i.feet[2] as i32);
         let sky = Sky {
             fog_color,
-            fog_world: enc(sky::setup_fog(0, far.max(i.lod_far), &w, fog_medium, &i.fx, ex, ez)),
-            fog_sky: enc(sky::setup_fog(-1, far, &w, fog_medium, &i.fx, ex, ez)),
+            fog_world: fog_uniform(sky::setup_fog(0, far.max(i.lod_far), &w, fog_medium, &i.fx, ex, ez), no_fog),
+            // O `ofFogType:3` do OptiFine só desliga a névoa do terreno e das entidades (`RenderGlobal.renderEntities`
+            // e `renderBlockLayer` chamam `disableFog` com `isFogOff`); o `renderSky` segue com o `setupFog(-1)`.
+            // Sem ela o plano escuro do horizonte (`glSkyList2` na altura do horizonte) sai chapado até a borda e
+            // cobre a metade de baixo do céu do pacote, em vez de sumir na cor da névoa.
+            fog_sky: fog_uniform(sky::setup_fog(-1, far, &w, fog_medium, &i.fx, ex, ez), false),
             lightmap: self.lightmap(i.gamma, i.fx.night_vision, pt),
+            fog_radial: vis.fog_radial,
         };
 
-        let mut sky_list = Vec::new();
-        let mut late = Vec::new();
+        // As listas do quadro anterior (se o jogo devolveu): mesma memória, sem alocar.
+        let [mut sky_list, mut weather, mut late] = std::mem::take(&mut self.listas);
+        for l in [&mut sky_list, &mut weather, &mut late] {
+            l.clear();
+        }
         if i.render_distance >= 4 {
-            sky_list = sky_draws(&SkyFrame {
+            let custom = vis.custom_sky && self.custom_sky.has_layers(w.dimension);
+            let layers = if custom {
+                // CustomSky.renderSky: o bloco da câmera é o `getPosition` (posY + 0,5) da posição do tick.
+                let spot = crate::custom_sky::Spot {
+                    biome: world.biome_at(i.pos[0].floor() as i32, i.pos[2].floor() as i32),
+                    y: (i.pos[1] + 0.5).floor() as i32,
+                };
+                let e = crate::custom_sky::Eval::new(w.dimension, w.time, angle, w.rain_strength(), w.thunder_strength(), spot);
+                self.custom_sky.frame(&e, std::time::Instant::now())
+            } else {
+                &[]
+            };
+            sky_draws(&SkyFrame {
                 dimension: w.dimension,
                 surface: w.is_surface(),
                 sky_colored: w.is_sky_colored(),
@@ -291,17 +337,16 @@ impl Atmosphere {
                 moon_phase: w.moon_phase(),
                 sunrise: w.sunrise_colors(angle),
                 eye_above_horizon: eye[1] - w.horizon(),
-            });
-            // OptiFine: domo (com a faixa do pôr do sol e o plano de baixo), sol e lua, estrelas.
-            use mc_render::skygeo::{SkyBlend, SkyTex};
-            sky_list.retain(|d| match (d.tex, d.blend) {
-                (SkyTex::Sun | SkyTex::Moon, _) => vis.sun_moon,
-                (SkyTex::White, SkyBlend::Additive) => vis.stars,
-                (SkyTex::White, _) => vis.sky,
-                _ => true,
-            });
+                render_distance: i.render_distance,
+                layers,
+                has_layers: custom,
+                sky_on: vis.sky,
+                stars_on: vis.stars,
+                sun_moon_on: vis.sun_moon,
+                full_sky: vis.full_sky,
+            }, &mut sky_list);
             if i.clouds != 0 && vis.clouds && w.is_surface() {
-                let c = cloud_draws(&CloudFrame {
+                cloud_draws(&CloudFrame {
                     mode: i.clouds as u8,
                     color: w.cloud_color(angle),
                     eye_y: i.feet[1] as f32,
@@ -309,25 +354,28 @@ impl Atmosphere {
                     ticks: (self.cloud_ticks as f32 + pt) as f64,
                     x: i.feet[0],
                     z: i.feet[2],
-                });
-                if eye[1] < 128.0 {
-                    sky_list.extend(c);
-                } else {
-                    late = c;
-                }
+                }, if eye[1] < 128.0 { &mut sky_list } else { &mut late });
             }
         }
-        let mut weather = if !(vis.rain && vis.weather) { Vec::new() } else { weather_draws(
-            &WeatherFrame { strength: w.rain_strength(), fancy: i.fancy, ticks: self.renderer_ticks, pt, pos: i.pos, feet: i.feet, lightmap: &sky.lightmap },
-            &Ww(world),
-        ) };
+        if vis.rain && vis.weather {
+            weather_draws(
+                &WeatherFrame { strength: w.rain_strength(), fancy: i.fancy, ticks: self.renderer_ticks, pt, pos: i.pos, feet: i.feet, lightmap: &sky.lightmap },
+                &Ww(world),
+                &mut weather,
+            );
+        }
         // `orientCamera` termina com `translate(0, -eyeHeight, 0)`: o mundo, o céu e as nuvens do Java
         // ficam com a origem nos pés e a câmera na altura dos olhos.
         let shift = Mat4::from_translation(Vec3::new(0.0, -i.eye_height as f32, 0.0));
         for d in sky_list.iter_mut().chain(late.iter_mut()).chain(weather.iter_mut()) {
             d.model = shift * d.model;
         }
-        FrameOut { sky, sky_draws: sky_list, weather_draws: weather, late_draws: late }
+        FrameOut { sky, sky_draws: sky_list, weather_draws: weather, late_draws: late, sky_color }
+    }
+
+    /// Devolve as listas do quadro (depois do render) para o próximo `frame` reaproveitar.
+    pub fn reciclar(&mut self, sky_draws: SkyList, weather_draws: SkyList, late_draws: SkyList) {
+        self.listas = [sky_draws, weather_draws, late_draws];
     }
 }
 

@@ -4,8 +4,6 @@
 //! atravessa uma seção por pares de faces ligados, então seções escondidas atrás
 //! de um bloco inteiro não entram na lista de desenho. Faces na ordem do `EnumFacing`.
 
-use std::collections::VecDeque;
-
 use crate::blocks::BlockTable;
 
 pub const DOWN: usize = 0;
@@ -67,10 +65,11 @@ impl SetVisibility {
     }
 }
 
-/// Blocos opacos de uma seção e o flood fill pelo ar, como o `VisGraph` do jogo.
+/// Blocos opacos de uma seção e o flood fill pelo ar, como o `VisGraph` do jogo. Sem alocação: roda para cada seção
+/// montada e para a seção do olho a cada quadro.
 pub struct VisGraph {
-    /// Opaco ou já visitado (o `BitSet` do jogo). Índice = x | z << 4 | y << 8.
-    seen: Vec<bool>,
+    /// Opaco ou já visitado (o `BitSet` do jogo), um bit por bloco. Índice = x | z << 4 | y << 8.
+    seen: [u64; 64],
     opaque: usize,
 }
 
@@ -125,14 +124,22 @@ fn boundary() -> impl Iterator<Item = usize> {
 
 impl VisGraph {
     pub fn new() -> Self {
-        Self { seen: vec![false; 4096], opaque: 0 }
+        Self { seen: [0; 64], opaque: 0 }
+    }
+
+    fn seen(&self, i: usize) -> bool {
+        self.seen[i >> 6] >> (i & 63) & 1 != 0
+    }
+
+    fn mark(&mut self, i: usize) {
+        self.seen[i >> 6] |= 1 << (i & 63);
     }
 
     /// Marca o bloco local (x, y, z) como opaco (`func_178606_a`).
     pub fn set_opaque(&mut self, x: i32, y: i32, z: i32) {
         let i = index(x, y, z);
-        if !self.seen[i] {
-            self.seen[i] = true;
+        if !self.seen(i) {
+            self.mark(i);
             self.opaque += 1;
         }
     }
@@ -147,7 +154,7 @@ impl VisGraph {
         }
         let mut out = SetVisibility::default();
         for i in boundary() {
-            if !self.seen[i] {
+            if !self.seen(i) {
                 let faces = self.flood(i);
                 out.set_many(faces);
             }
@@ -160,18 +167,30 @@ impl VisGraph {
         self.flood(index(x, y, z))
     }
 
-    /// Flood fill em largura a partir de `start`, pelos blocos não visitados (`func_178604_a`).
+    /// Flood fill em largura a partir de `start`, pelos blocos não visitados (`func_178604_a`). Cada bloco entra na
+    /// fila no máximo uma vez, então ela cabe num vetor fixo de 4096 sem dar a volta.
     fn flood(&mut self, start: usize) -> u8 {
+        self.flood_visitando(start, |_| {})
+    }
+
+    /// O `flood`, chamando `visita` para cada bloco alcançado (o `start` inclusive).
+    fn flood_visitando(&mut self, start: usize, mut visita: impl FnMut(usize)) -> u8 {
         let mut faces = 0u8;
-        let mut queue = VecDeque::from([start]);
-        self.seen[start] = true;
-        while let Some(i) = queue.pop_front() {
+        let mut queue = [0u16; 4096];
+        let (mut head, mut tail) = (0, 1);
+        queue[0] = start as u16;
+        self.mark(start);
+        while head < tail {
+            let i = queue[head] as usize;
+            head += 1;
+            visita(i);
             faces |= edge_faces(i);
             for face in 0..6 {
                 if let Some(n) = neighbor(i, face) {
-                    if !self.seen[n] {
-                        self.seen[n] = true;
-                        queue.push_back(n);
+                    if !self.seen(n) {
+                        self.mark(n);
+                        queue[tail] = n as u16;
+                        tail += 1;
                     }
                 }
             }
@@ -186,9 +205,85 @@ impl Default for VisGraph {
     }
 }
 
+/// Rótulo dos blocos opacos em `Componentes`.
+const OPACO: u16 = u16::MAX;
+
+/// Componentes de ar de uma seção: o rótulo de cada bloco e as faces que cada componente alcança. Responde o
+/// `VisGraph::facings_from` de qualquer bloco sem refazer o flood (a seção do olho é consultada a cada quadro).
+pub struct Componentes {
+    rotulo: [u16; 4096],
+    /// Faces de cada componente, pelo rótulo (no máximo 2048 componentes: um tabuleiro de xadrez).
+    faces: [u8; 4096],
+}
+
+impl Default for Componentes {
+    fn default() -> Self {
+        Self { rotulo: [OPACO; 4096], faces: [0; 4096] }
+    }
+}
+
+impl Componentes {
+    /// Os componentes de ar de `g` (o `g` sai todo visitado).
+    pub fn calcular(&mut self, g: &mut VisGraph) {
+        self.rotulo = [OPACO; 4096];
+        let mut n = 0u16;
+        for i in 0..4096 {
+            if !g.seen(i) {
+                let rotulo = &mut self.rotulo;
+                self.faces[n as usize] = g.flood_visitando(i, |b| rotulo[b] = n);
+                n += 1;
+            }
+        }
+    }
+
+    /// O `facings_from` do grafo de origem. De um bloco opaco, o flood do jogo sai pelos vizinhos de ar: as faces da
+    /// borda do próprio bloco mais as dos componentes ao lado.
+    pub fn facings_from(&self, x: i32, y: i32, z: i32) -> u8 {
+        let i = index(x, y, z);
+        match self.rotulo[i] {
+            OPACO => (0..6)
+                .filter_map(|f| neighbor(i, f))
+                .filter(|&n| self.rotulo[n] != OPACO)
+                .fold(edge_faces(i), |acc, n| acc | self.faces[self.rotulo[n] as usize]),
+            r => self.faces[r as usize],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn componentes_respondem_como_o_flood() {
+        // Seções pseudoaleatórias de várias densidades (e as duas pontas): de todo bloco, o mesmo que um grafo novo.
+        let mut semente = 0x2545_F491_4F6C_DD1Du64;
+        let mut sorteio = || {
+            semente ^= semente << 13;
+            semente ^= semente >> 7;
+            semente ^= semente << 17;
+            semente
+        };
+        for densidade in [0u64, 20, 45, 60, 80, 100] {
+            let opacos: Vec<(i32, i32, i32)> = (0..4096)
+                .filter(|_| sorteio() % 100 < densidade)
+                .map(|i| ((i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32))
+                .collect();
+            let grafo = || {
+                let mut g = VisGraph::new();
+                for &(x, y, z) in &opacos {
+                    g.set_opaque(x, y, z);
+                }
+                g
+            };
+            let mut c = Componentes::default();
+            c.calcular(&mut grafo());
+            for i in (0..4096).step_by(5) {
+                let (x, y, z) = ((i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32);
+                assert_eq!(c.facings_from(x, y, z), grafo().facings_from(x, y, z), "densidade {densidade}, bloco {x} {y} {z}");
+            }
+        }
+    }
 
     /// Parede de 256 blocos opacos no plano x = 8: separa a seção em um lado oeste e um leste.
     fn wall() -> VisGraph {

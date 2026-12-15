@@ -16,13 +16,20 @@ pub fn rot(deg: f32, x: f32, y: f32, z: f32) -> Mat4 {
     Mat4::from_axis_angle(Vec3::new(x, y, z).normalize(), deg.to_radians())
 }
 
+/// `orientCamera` dormindo: `translate(0, 0.3F, 0)` na visão e o `f = getEyeHeight() + 1`.
+const SLEEP_CAMERA_LIFT: f32 = 0.3;
+const SLEEP_CAMERA_EYE: f32 = 1.0;
+
 pub fn tr(x: f32, y: f32, z: f32) -> Mat4 {
     Mat4::from_translation(Vec3::new(x, y, z))
 }
 
 pub struct CameraState {
-    /// OptiFine `ofDynamicFov`.
+    /// OptiFine `ofDynamicFov` e o balanço do dano (LzTweaks/nohurtcam).
     pub dynamic_fov: bool,
+    pub hurtcam: bool,
+    /// Perspective Mod: yaw/pitch da câmera solta (o `orientCamera` lê estes no lugar dos do jogador).
+    pub free_look: Option<(f32, f32)>,
     /// Altura dos olhos da entidade da câmera quando não é o próprio jogador (S43).
     pub eye_override: Option<f32>,
     pub fov_hand: f32,
@@ -39,12 +46,33 @@ pub struct CameraState {
     /// `prevTimeInPortal`/`timeInPortal` do jogador e náusea ativa (distorção do portal e da náusea).
     pub portal: (f32, f32),
     pub confusion: bool,
+    /// `mod_animacoes` agachar 1.7 (`LegacyEyeHeight` do OverflowAnimations com `longerUnsneak LONG`).
+    pub legacy_sneak: bool,
+    /// Altura dos olhos suavizada do tick anterior e do atual, e se a câmera era o próprio jogador.
+    eye: Option<(f32, f32)>,
+    eye_own: bool,
+    /// Se o olho guardado era de quem dormia (trocou: o olho pula para o alvo).
+    eye_sleeping: bool,
+}
+
+/// `LegacyEyeHeight.tick` com `longerUnsneak LONG`: ao levantar sobe esta fração do que falta por tick.
+const UNSNEAK_RATE: f32 = 0.6;
+
+/// Um tick do olho do agachar 1.7: desce na hora e, ao levantar, anda `UNSNEAK_RATE` do que falta.
+pub fn legacy_eye_step(cur: f32, target: f32) -> f32 {
+    if target > cur {
+        cur + (target - cur) * UNSNEAK_RATE
+    } else {
+        target
+    }
 }
 
 impl Default for CameraState {
     fn default() -> Self {
         Self {
             dynamic_fov: true,
+            hurtcam: true,
+            free_look: None,
             eye_override: None,
             fov_hand: 1.0,
             fov_hand_prev: 1.0,
@@ -55,6 +83,10 @@ impl Default for CameraState {
             ticks: 0,
             portal: (0.0, 0.0),
             confusion: false,
+            legacy_sneak: false,
+            eye: None,
+            eye_own: true,
+            eye_sleeping: false,
         }
     }
 }
@@ -68,6 +100,8 @@ pub struct View {
     pub hand_fov: f32,
     /// `hurtCameraEffect` + `setupViewBobbing` (a base da mão).
     pub hand_base: Mat4,
+    /// Os giros do `orientCamera` (pitch e yaw + 180), sem balanço nem deslocamentos.
+    pub orient: Mat4,
     /// A mesma visão com a origem no olho do jogador em vez do mundo: a do `renderSky`, que o Java desenha com a
     /// modelview inteira do `setupCameraTransform` (balanço, dano, o recuo e os giros da terceira pessoa).
     pub sky: Mat4,
@@ -77,10 +111,45 @@ impl CameraState {
     /// `updateFovModifierHand` (no começo do tick, antes do jogador andar).
     pub fn tick(&mut self, p: &Player) {
         self.ticks = self.ticks.wrapping_add(1);
+        // LegacyEyeHeight.tick (antes do updateEquippedItem): recomeça no alvo quando a câmera muda de entidade.
+        let own = self.eye_override.is_none();
+        let target = p.eye_height() as f32;
+        let cur = match self.eye {
+            Some((_, c)) if self.eye_own == own && self.eye_sleeping == p.sleep.sleeping => c,
+            _ => target,
+        };
+        self.eye_own = own;
+        // Deitar e levantar trocam o olho na hora (o `getEyeHeight` muda junto com o `setSize`), sem a subida suave.
+        self.eye_sleeping = p.sleep.sleeping;
+        self.eye = Some((cur, if self.legacy_sneak { legacy_eye_step(cur, target) } else { target }));
         let f = if self.dynamic_fov { p.fov_modifier() } else { 1.0 };
         self.fov_hand_prev = self.fov_hand;
         self.fov_hand += (f - self.fov_hand) * 0.5;
         self.fov_hand = self.fov_hand.clamp(0.1, 1.5);
+    }
+
+    /// Altura dos olhos do próprio jogador neste quadro: a suavizada do agachar 1.7 (`LegacyEyeHeight.get`)
+    /// ou a do `getEyeHeight`.
+    pub fn own_eye(&self, p: &Player, partial: f32) -> f32 {
+        match self.eye {
+            Some((a, b)) if self.legacy_sneak && self.eye_sleeping == p.sleep.sleeping => a + (b - a) * partial,
+            _ => p.eye_height() as f32,
+        }
+    }
+
+    /// `EntityPlayerSP` novo (respawn, troca de mundo): para o `LegacyEyeHeight` é outra câmera, o olho recomeça
+    /// no alvo em vez de subir devagar.
+    pub fn reset_eye(&mut self) {
+        self.eye = None;
+    }
+
+    /// `LegacyEyeHeight.modelOffset`: o próprio jogador (sendo a câmera) desce junto com o olho, de 0 a 0,08.
+    pub fn sneak_drop(&self, p: &Player, partial: f32) -> f32 {
+        // Deitado, o corpo fica na cama: o olho de 0,2 não é agachar.
+        if !self.legacy_sneak || self.eye_override.is_some() || p.sleep.sleeping {
+            return 0.0;
+        }
+        (crate::physics::EYE_HEIGHT - self.own_eye(p, partial)).clamp(0.0, crate::physics::SNEAK_EYE_DROP)
     }
 
     /// F5: primeira -> costas -> frente.
@@ -128,15 +197,52 @@ impl CameraState {
     /// `setupCameraTransform` + `orientCamera`.
     pub fn view(&self, p: &Player, w: &World, t: &BlockTable, partial: f32) -> View {
         let feet = p.prev + (p.pos - p.prev) * partial as f64;
-        let eye_h = self.eye_override.unwrap_or(p.eye_height() as f32);
+        let eye_h = self.eye_override.unwrap_or_else(|| self.own_eye(p, partial));
         let eye = feet + DVec3::new(0.0, eye_h as f64, 0.0);
-        let mut base = Self::hurt(p, partial);
+        let mut base = if self.hurtcam { Self::hurt(p, partial) } else { Mat4::IDENTITY };
         if self.view_bobbing {
             base *= Self::bobbing(p, partial);
         }
-        let (look_yaw, look_pitch) = (p.yaw, p.pitch);
-        let (yaw, pitch) = (p.prev_yaw + (p.yaw - p.prev_yaw) * partial, p.prev_pitch + (p.pitch - p.prev_pitch) * partial);
+        let (look_yaw, look_pitch) = self.free_look.unwrap_or((p.yaw, p.pitch));
+        let (yaw, pitch) = match self.free_look {
+            Some(l) => l,
+            None => (p.prev_yaw + (p.yaw - p.prev_yaw) * partial, p.prev_pitch + (p.pitch - p.prev_pitch) * partial),
+        };
         let mut m = base * self.warp(partial);
+        // orientCamera dormindo: no lugar da terceira pessoa, sobe 0,3 na visão e gira só para o lado da cama
+        // (`getHorizontalIndex * 90` do bloco onde o jogador está); os giros do yaw/pitch logo depois se anulam com os
+        // de baixo, então a visão não segue o mouse. Sem cama no bloco, fica só o deslocamento.
+        let sleeping_turn = p.sleep.sleeping.then(|| {
+            let at = (mth::floor(p.pos.x), mth::floor(p.pos.y), mth::floor(p.pos.z));
+            crate::cama::bed_facing(w, at).map_or(0.0, |f| f.meta() as f32 * 90.0)
+        });
+        let orient = if let Some(turn) = sleeping_turn {
+            m *= tr(0.0, SLEEP_CAMERA_LIFT, 0.0);
+            rot(turn, 0.0, 1.0, 0.0)
+        } else {
+            self.orient_awake(&mut m, eye, (look_yaw, look_pitch), w, t);
+            rot(pitch, 1.0, 0.0, 0.0) * rot(yaw + 180.0, 0.0, 1.0, 0.0)
+        };
+        m *= orient;
+        let sky = m;
+        // Dormindo, o `f` do orientCamera é a altura do olho + 1.
+        let eye_drop = if sleeping_turn.is_some() { eye_h + SLEEP_CAMERA_EYE } else { eye_h };
+        m *= tr(0.0, -eye_drop, 0.0);
+        // O mundo é desenhado em coordenadas absolutas: desloca pelos pés interpolados.
+        let view = m * Mat4::from_translation(-feet.as_vec3());
+        let cam_pos = view.inverse().transform_point3(Vec3::ZERO).as_dvec3();
+        let water = in_water_at(w, cam_pos);
+        let mut fov = self.fov_setting * (self.fov_hand_prev + (self.fov_hand - self.fov_hand_prev) * partial);
+        let mut hand_fov = 70.0;
+        if water {
+            fov = fov * 60.0 / 70.0;
+            hand_fov = hand_fov * 60.0 / 70.0;
+        }
+        View { view, eye: cam_pos, fov, hand_fov, hand_base: base, orient, sky }
+    }
+
+    /// O resto do `orientCamera` acordado: a terceira pessoa (recuo com o raio contra os blocos) ou o -0,1 da primeira.
+    fn orient_awake(&self, m: &mut Mat4, eye: DVec3, (look_yaw, look_pitch): (f32, f32), w: &World, t: &BlockTable) {
         if self.third_person > 0 {
             let mut d3 = self.distance as f64;
             let f1 = look_yaw;
@@ -163,26 +269,12 @@ impl CameraState {
                 }
             }
             if self.third_person == 2 {
-                m *= rot(180.0, 0.0, 1.0, 0.0);
+                *m *= rot(180.0, 0.0, 1.0, 0.0);
             }
-            m *= rot(look_pitch - f2, 1.0, 0.0, 0.0) * rot(look_yaw - f1, 0.0, 1.0, 0.0) * tr(0.0, 0.0, -d3 as f32) * rot(f1 - look_yaw, 0.0, 1.0, 0.0) * rot(f2 - look_pitch, 1.0, 0.0, 0.0);
+            *m *= rot(look_pitch - f2, 1.0, 0.0, 0.0) * rot(look_yaw - f1, 0.0, 1.0, 0.0) * tr(0.0, 0.0, -d3 as f32) * rot(f1 - look_yaw, 0.0, 1.0, 0.0) * rot(f2 - look_pitch, 1.0, 0.0, 0.0);
         } else {
-            m *= tr(0.0, 0.0, -0.1);
+            *m *= tr(0.0, 0.0, -0.1);
         }
-        m *= rot(pitch, 1.0, 0.0, 0.0) * rot(yaw + 180.0, 0.0, 1.0, 0.0);
-        let sky = m;
-        m *= tr(0.0, -eye_h, 0.0);
-        // O mundo é desenhado em coordenadas absolutas: desloca pelos pés interpolados.
-        let view = m * Mat4::from_translation(-feet.as_vec3());
-        let cam_pos = view.inverse().transform_point3(Vec3::ZERO).as_dvec3();
-        let water = in_water_at(w, cam_pos);
-        let mut fov = self.fov_setting * (self.fov_hand_prev + (self.fov_hand - self.fov_hand_prev) * partial);
-        let mut hand_fov = 70.0;
-        if water {
-            fov = fov * 60.0 / 70.0;
-            hand_fov = hand_fov * 60.0 / 70.0;
-        }
-        View { view, eye: cam_pos, fov, hand_fov, hand_base: base, sky }
     }
 }
 
@@ -243,6 +335,131 @@ mod tests {
         assert_eq!(v.fov, 70.0);
     }
 
+    /// Para onde a câmera olha, no mundo.
+    fn looking(v: &View) -> Vec3 {
+        v.view.inverse().transform_vector3(Vec3::new(0.0, 0.0, -1.0)).normalize()
+    }
+
+    #[test]
+    fn dormindo_a_camera_deita_virada_para_o_pe_da_cama() {
+        use crate::cama::{Facing, BED};
+        let t = BlockTable::new();
+        let mut w = World::new(true);
+        w.load(mc_world::ChunkData { x: 0, z: 0, full: true, mask: 0, sections: Vec::new(), biomes: None });
+        // Cabeceira para cada lado: a visão vai para o pé (o oposto), qualquer que seja o yaw/pitch do jogador.
+        for (f, foot) in [(Facing::South, Vec3::NEG_Z), (Facing::West, Vec3::X), (Facing::North, Vec3::Z), (Facing::East, Vec3::NEG_X)] {
+            w.set_block(2, 64, 2, BED << 4 | f.meta() | 8);
+            for (yaw, pitch) in [(0.0, 0.0), (137.0, -60.0)] {
+                let mut p = Player::default();
+                p.try_sleep(&w, (2, 64, 2));
+                p.prev = p.pos;
+                (p.yaw, p.pitch, p.prev_yaw, p.prev_pitch) = (yaw, pitch, yaw, pitch);
+                for third in [0, 1, 2] {
+                    let c = CameraState { view_bobbing: false, third_person: third, ..Default::default() };
+                    let v = c.view(&p, &w, &t, 1.0);
+                    assert!((looking(&v) - foot).length() < 1e-4, "{f:?} {yaw} F5={third}: {:?}", looking(&v));
+                    // translate(0, 0.3) e f = 0,2 + 1: o olho fica 0,9 acima dos pés, sem recuo de terceira pessoa.
+                    assert!((v.eye - (p.pos + DVec3::new(0.0, 0.9, 0.0))).length() < 1e-4, "{:?} {:?}", v.eye, p.pos);
+                }
+            }
+        }
+        // Sem cama no bloco: só o deslocamento, olhando para o norte (-Z).
+        let mut p = Player::default();
+        p.try_sleep(&w, (9, 64, 9));
+        p.prev = p.pos;
+        let v = CameraState { view_bobbing: false, ..Default::default() }.view(&p, &w, &t, 1.0);
+        assert!((looking(&v) - Vec3::NEG_Z).length() < 1e-4);
+        // Acordado, volta a seguir o yaw.
+        p.wake_up(&w, &t);
+        p.yaw = 90.0;
+        p.prev_yaw = 90.0;
+        let v = CameraState { view_bobbing: false, ..Default::default() }.view(&p, &w, &t, 1.0);
+        assert!((looking(&v) - Vec3::NEG_X).length() < 1e-4, "{:?}", looking(&v));
+    }
+
+    #[test]
+    fn agachar_1_7_nao_afunda_quem_dorme_e_o_olho_volta_na_hora() {
+        let (w, t) = (World::new(true), BlockTable::new());
+        let mut p = Player::default();
+        let mut c = CameraState { legacy_sneak: true, ..Default::default() };
+        c.tick(&p);
+        p.try_sleep(&w, (0, 64, 0));
+        // Antes do tick seguinte o olho já é o de dormir, e o corpo não desce.
+        assert_eq!(c.own_eye(&p, 0.5), 0.2f32);
+        assert_eq!(c.sneak_drop(&p, 0.5), 0.0);
+        c.tick(&p);
+        assert_eq!((c.own_eye(&p, 0.0), c.own_eye(&p, 1.0)), (0.2f32, 0.2f32));
+        assert_eq!(c.sneak_drop(&p, 0.5), 0.0);
+        // Acorda: 1,62 na hora, antes e depois do tick, sem a subida suave do agachar 1.7.
+        p.wake_up(&w, &t);
+        assert_eq!(c.own_eye(&p, 0.5), 1.62);
+        c.tick(&p);
+        assert_eq!((c.own_eye(&p, 0.0), c.own_eye(&p, 1.0)), (1.62, 1.62));
+        assert_eq!(c.sneak_drop(&p, 0.5), 0.0);
+    }
+
+    #[test]
+    fn agachar_1_7_desce_na_hora_e_sobe_suave() {
+        let mut p = Player::default();
+        let mut c = CameraState { legacy_sneak: true, ..Default::default() };
+        c.tick(&p);
+        assert_eq!(c.own_eye(&p, 0.5), 1.62);
+        // Agacha: o tick seguinte já vai a 1,54 (o quadro interpola de 1,62 a 1,54 nesse tick).
+        p.sneaking = true;
+        c.tick(&p);
+        assert!((c.own_eye(&p, 0.0) - 1.62).abs() < 1e-6 && (c.own_eye(&p, 1.0) - 1.54).abs() < 1e-6);
+        assert!((c.own_eye(&p, 0.5) - 1.58).abs() < 1e-6);
+        c.tick(&p);
+        assert!((c.own_eye(&p, 0.3) - 1.54).abs() < 1e-6);
+        // Levanta: eye += (1,62 - eye) * 0,6 por tick (LegacyEyeHeight.tick com LONG).
+        p.sneaking = false;
+        let mut want = 1.54f32;
+        for _ in 0..6 {
+            c.tick(&p);
+            want += (1.62 - want) * 0.6;
+            assert!((c.own_eye(&p, 1.0) - want).abs() < 1e-6, "{} {want}", c.own_eye(&p, 1.0));
+        }
+        assert!(1.62 - c.own_eye(&p, 1.0) < 1e-3);
+    }
+
+    #[test]
+    fn modelo_do_proprio_jogador_desce_com_o_olho() {
+        let mut p = Player::default();
+        let mut c = CameraState { legacy_sneak: true, ..Default::default() };
+        c.tick(&p);
+        p.sneaking = true;
+        c.tick(&p);
+        c.tick(&p);
+        assert!((c.sneak_drop(&p, 1.0) - 0.08).abs() < 1e-6);
+        p.sneaking = false;
+        c.tick(&p);
+        // Um tick depois de levantar: 0,08 x 0,4 = 0,032.
+        assert!((c.sneak_drop(&p, 1.0) - 0.032).abs() < 1e-5, "{}", c.sneak_drop(&p, 1.0));
+        // Câmera em outra entidade (S43) ou estilo 1.8: o modelo não desce e o olho é o do getEyeHeight.
+        c.eye_override = Some(0.5);
+        assert_eq!(c.sneak_drop(&p, 1.0), 0.0);
+        let v = CameraState { legacy_sneak: false, ..Default::default() };
+        p.sneaking = true;
+        assert_eq!((v.sneak_drop(&p, 1.0), v.own_eye(&p, 0.5)), (0.0, 1.62 - 0.08));
+    }
+
+    #[test]
+    fn olho_recomeca_ao_trocar_a_entidade_da_camera() {
+        let mut p = Player::default();
+        p.sneaking = true;
+        let mut c = CameraState { legacy_sneak: true, eye_override: Some(1.0), ..Default::default() };
+        c.tick(&p);
+        c.eye_override = None;
+        // Voltou para o próprio jogador agachado: começa em 1,54, sem subir/descer do valor antigo.
+        c.tick(&p);
+        assert!((c.own_eye(&p, 0.0) - 1.54).abs() < 1e-6);
+        // Respawn em pé logo depois de morrer agachado: o olho novo já começa em 1,62.
+        c.reset_eye();
+        p.sneaking = false;
+        c.tick(&p);
+        assert_eq!((c.own_eye(&p, 0.0), c.own_eye(&p, 1.0)), (1.62, 1.62));
+    }
+
     #[test]
     fn fov_da_corrida_suaviza_por_tick() {
         let mut p = Player::default();
@@ -287,7 +504,7 @@ mod tests {
         let mut c = CameraState { view_bobbing: false, ..Default::default() };
         for modo in 0..3 {
             let v = c.view(&p, &w, &t, 0.0);
-            let olho = p.pos + DVec3::new(0.0, 1.62f32 as f64, 0.0);
+            let olho = p.pos + DVec3::new(0.0, c.own_eye(&p, 0.0) as f64, 0.0);
             let ponto = Vec3::new(3.0, 100.0, -20.0);
             let pelo_mundo = v.view.transform_point3(olho.as_vec3() + ponto);
             let pelo_ceu = v.sky.transform_point3(ponto);

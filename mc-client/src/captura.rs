@@ -15,8 +15,7 @@
 //! - [`Captura::botao_cru`]: no X11, com o mouse capturado, os botões vêm do dispositivo (XInput2 cru), que não
 //!   depende da janela debaixo do cursor.
 
-/// Botão esquerdo no código do LWJGL (`Mouse.getEventButton() - 100`): direito -99, meio -98, laterais -97 e -96.
-pub const MOUSE_ESQUERDO: i32 = -100;
+use crate::keybind::MOUSE_ESQUERDO;
 
 /// Fração da janela, para cada lado do centro, em que o cursor escondido pode andar antes de voltar ao centro. Um
 /// evento de movimento nunca anda um quarto da janela de uma vez, então o cursor não alcança a borda.

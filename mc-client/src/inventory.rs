@@ -72,8 +72,13 @@ pub struct Inventory {
     pub sounds: Vec<&'static str>,
     /// Teclas de hotbar e de largar, como as opções (`key.hotbar.N`, `key.drop`).
     pub binds: Binds,
+    pub locked_hotbar: [bool; 9],
     /// Efeitos do jogador local (`InventoryEffectRenderer`), copiados do HUD a cada quadro.
     pub effects: crate::potion::Effects,
+    /// LzTweaks `centralizar`: o `InventoryEffectRenderer` fica sempre no centro, com ou sem efeitos.
+    pub center: bool,
+    /// O HUD já mostra a lista de efeitos (PotionHud do LzTweaks visível): a tela não repete o painel.
+    pub effects_in_hud: bool,
 }
 
 /// Teclas configuráveis usadas pelas telas de container.
@@ -97,6 +102,7 @@ impl Default for Inventory {
     fn default() -> Self {
         Self {
             player: vec![None; 45],
+            locked_hotbar: [false; 9],
             pc: Container::new(WinKind::Player),
             open: None,
             own_screen: false,
@@ -112,6 +118,9 @@ impl Default for Inventory {
             sounds: Vec::new(),
             binds: Binds::default(),
             effects: Default::default(),
+            // Centralizado por padrão (LzTweaks `centralizar`); o jogo copia a opção do jogador por cima.
+            center: true,
+            effects_in_hud: false,
         }
     }
 }
@@ -129,10 +138,22 @@ pub fn icon_key(s: &Slot) -> IconKey {
     if let Some(e) = crate::tile_entities::entity_item(s) {
         variant = crate::tile_entities::entity_variant(e);
     }
-    if s.enchanted() {
+    if has_effect(s) {
         variant |= ENCHANTED;
     }
     (s.id, normalize_damage(s.id, s.damage), variant)
+}
+
+/// `ItemStack.hasEffect`, o brilho de encantamento: o `Item.hasEffect` de cada item. O padrão é estar encantado; a
+/// poção brilha com efeito, a maçã dourada encantada pelo dano, e o frasco de experiência, o livro escrito, a estrela do
+/// Nether e o livro encantado sempre (os `hasEffect` sobrescritos no forgeBin 1.8.9).
+pub fn has_effect(s: &Slot) -> bool {
+    match s.id {
+        crate::potion::item::ID => crate::potion::item::has_effect(s),
+        322 => s.damage > 0,
+        384 | 387 | 399 | 403 => true,
+        _ => s.enchanted(),
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -370,23 +391,54 @@ impl Inventory {
     /// (guiLeft, guiTop, xSize, ySize) da tela para uma janela de `w` x `h` pixels de GUI.
     pub fn frame(&self, w: f32, h: f32) -> (i32, i32, i32, i32) {
         let (xs, ys) = gui_size(self.kind(), self.container().len());
-        // Sempre no centro, mesmo com efeitos (pedido do Lohan, como o `centralizar` do LzTweaks); o painel dos
-        // efeitos continua à esquerda da tela.
-        ((w as i32 - xs) / 2, ((h as i32) - ys) / 2, xs, ys)
+        let left = if self.effect_screen() { self.effect_left(w as i32, xs) } else { ((w as i32) - xs) / 2 };
+        (left, ((h as i32) - ys) / 2, xs, ys)
     }
 
-    /// `GuiInventory` e `GuiContainerCreative` são `InventoryEffectRenderer`: com efeitos o painel aparece à
-    /// esquerda (a tela fica no centro, sem o deslocamento do vanilla).
+    /// `GuiInventory` e `GuiContainerCreative` são `InventoryEffectRenderer`: mostram os efeitos de poção.
     pub fn effect_screen(&self) -> bool {
         self.own_screen && self.open.is_none() && self.special.is_none()
     }
 
-    /// `InventoryEffectRenderer.drawActivePotionEffects`.
-    pub fn draw_effects(&self, ui: &mut UiBatch, left: i32, top: i32) {
+    /// guiLeft de um `InventoryEffectRenderer` com `xs` de largura: no vanilla os efeitos empurram a tela para a
+    /// direita; com o `centralizar` do LzTweaks ela fica sempre no centro.
+    pub fn effect_left(&self, w: i32, xs: i32) -> i32 {
+        if self.center {
+            (w - xs) / 2
+        } else {
+            crate::potion::gui_left(&self.effects, w, xs)
+        }
+    }
+
+    /// `InventoryEffectRenderer.drawActivePotionEffects`. Centralizado, o painel não empurra a tela: vai para o
+    /// lado que tiver espaço (ou fica só no HUD, quando o PotionHud já mostra os efeitos).
+    pub fn draw_effects(&self, ui: &mut UiBatch, left: i32, top: i32, xs: i32, w: i32) {
+        use crate::potion::{centered_placement, panel, panel_at, Placement, COMPACT_H, COMPACT_W};
         if !self.effect_screen() || self.effects.is_empty() {
             return;
         }
-        for r in crate::potion::panel(&self.effects, left, top) {
+        let rows = if !self.center {
+            panel(&self.effects, left, top)
+        } else if self.effects_in_hud {
+            return;
+        } else {
+            match centered_placement(left, xs, w) {
+                Placement::Full(x) => panel_at(&self.effects, x, top, 33),
+                Placement::Compact(x) => {
+                    for r in panel_at(&self.effects, x, top, COMPACT_H + 1) {
+                        ui.rect(r.x as f32, r.y as f32, COMPACT_W as f32, COMPACT_H as f32, 0xC0101010);
+                        if let Some((u, v)) = r.icon {
+                            ui.gui(mc_render::ui::INVENTORY, (r.x + 5) as f32, (r.y + 2) as f32, u as f32, v as f32, 18.0, 18.0);
+                        }
+                        let tw = ui.text_width(&r.duration);
+                        ui.text_scaled(r.x as f32 + (COMPACT_W as f32 - tw * 0.75) / 2.0, (r.y + 21) as f32, &r.duration, 0x7F7F7F, true, 0.75);
+                    }
+                    return;
+                }
+                Placement::Hidden => return,
+            }
+        };
+        for r in rows {
             ui.gui(mc_render::ui::INVENTORY, r.x as f32, r.y as f32, 0.0, 166.0, 140.0, 32.0);
             if let Some((u, v)) = r.icon {
                 ui.gui(mc_render::ui::INVENTORY, (r.x + 6) as f32, (r.y + 7) as f32, u as f32, v as f32, 18.0, 18.0);
@@ -418,6 +470,12 @@ impl Inventory {
 
     /// `GuiContainer.handleMouseClick` -> `PlayerControllerMP.windowClick`.
     pub fn handle_click(&mut self, slot: Option<usize>, slot_number: i32, button: i32, mode: i32) {
+        if mode == 4 && slot.is_some_and(|s| {
+            let start = self.container().player_range().end.saturating_sub(9);
+            s.checked_sub(start).and_then(|i| self.locked_hotbar.get(i)) == Some(&true)
+        }) {
+            return;
+        }
         let n = slot.map_or(slot_number, |s| s as i32);
         let env = self.env;
         let (c, slots, cursor, wid) = self.parts();
@@ -648,6 +706,17 @@ impl Inventory {
             }
         }
         true
+    }
+
+    /// LzTweaks `inventario.mouseNaHotbar`: um botão do mouse ligado a um slot da hotbar troca o slot sob o mouse
+    /// (o `checkHotbarKeys(botão - 100)` do InventoryTweaks).
+    pub fn mouse_hotbar(&mut self, lw: i32, w: f32, h: f32) {
+        if self.cursor.is_some() || self.special.is_some() {
+            return;
+        }
+        if let (Some(s), Some(n)) = (self.slot_at(w, h), self.binds.hotbar.iter().position(|k| *k == lw)) {
+            self.handle_click(Some(s), s as i32, n as i32, 2);
+        }
     }
 
     /// Roda do mouse (rolagem do criativo).

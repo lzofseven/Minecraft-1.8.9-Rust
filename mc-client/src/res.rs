@@ -13,7 +13,7 @@ pub fn install(jar: Jar) {
     }
 }
 
-/// O punho global. Sem `install` (testes, ferramentas), abre uma vez o jar que o `setup` acharia.
+/// O punho global. Sem `install` (testes, ferramentas), abre o jar padrão do Prism uma vez.
 pub fn jar() -> Option<Jar> {
     let mut g = JAR.lock().ok()?;
     if g.is_none() {

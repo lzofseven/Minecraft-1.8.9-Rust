@@ -1,0 +1,29 @@
+{
+ "escala": 0.5,
+ "pecas": [
+  {"nome": "oceano_a", "osso": "planeta", "visual": "bloco:minecraft:light_blue_concrete", "centro": [0, 0, 0], "tamanho": [1.0, 0.44, 0.4142], "rot": [0, 0.0, 0], "grupo": "planeta"},
+  {"nome": "oceano_b", "osso": "planeta", "visual": "bloco:minecraft:light_blue_concrete", "centro": [0, 0, 0], "tamanho": [1.0, 0.44, 0.4142], "rot": [0, 45.0, 0], "grupo": "planeta"},
+  {"nome": "oceano_c", "osso": "planeta", "visual": "bloco:minecraft:light_blue_concrete", "centro": [0, 0, 0], "tamanho": [1.0, 0.44, 0.4142], "rot": [0, 90.0, 0], "grupo": "planeta"},
+  {"nome": "oceano_d", "osso": "planeta", "visual": "bloco:minecraft:light_blue_concrete", "centro": [0, 0, 0], "tamanho": [1.0, 0.44, 0.4142], "rot": [0, 135.0, 0], "grupo": "planeta"},
+  {"nome": "oceano_polos", "osso": "planeta", "visual": "bloco:minecraft:light_blue_concrete", "centro": [0, 0, 0], "tamanho": [0.66, 0.76, 0.66], "rot": [0, 22.5, 0], "grupo": "planeta"},
+  {"nome": "calotas", "osso": "planeta", "visual": "bloco:minecraft:snow_block", "centro": [0, 0, 0], "tamanho": [0.36, 0.95, 0.36], "rot": [0, 67.5, 0], "grupo": "planeta"},
+  {"nome": "continente_1", "osso": "planeta", "visual": "bloco:minecraft:moss_block", "centro": [0.522, 0, 0.0], "tamanho": [0.38, 0.34, 0.05], "rot": [0, 90, 14], "pivo": [0, 0, 0], "grupo": "terra"},
+  {"nome": "continente_2", "osso": "planeta", "visual": "bloco:minecraft:moss_block", "centro": [-0.3691, -0.04, -0.3691], "tamanho": [0.3, 0.28, 0.05], "rot": [0, 225, -20], "pivo": [0, 0, 0], "grupo": "terra"},
+  {"nome": "continente_3", "osso": "planeta", "visual": "bloco:minecraft:moss_block", "centro": [-0.3347, 0.3439, 0.3347], "tamanho": [0.28, 0.24, 0.05], "rot": [-36, 315, 8], "pivo": [0, 0, 0], "grupo": "terra"},
+  {"nome": "cidade_1", "osso": "planeta", "visual": "bloco:minecraft:ochre_froglight", "centro": [0.5569, 0.05, -0.0585], "tamanho": [0.09, 0.06, 0.035], "rot": [0, 96, 14], "pivo": [0, 0, 0], "brilho": 15, "grupo": "cidade"},
+  {"nome": "cidade_2", "osso": "planeta", "visual": "bloco:minecraft:ochre_froglight", "centro": [-0.3524, -0.08, -0.4352], "tamanho": [0.08, 0.06, 0.035], "rot": [0, 219, -20], "pivo": [0, 0, 0], "brilho": 15, "grupo": "cidade"},
+  {"nome": "cidade_3", "osso": "planeta", "visual": "bloco:minecraft:ochre_froglight", "centro": [-0.3709, 0.3761, 0.334], "tamanho": [0.08, 0.06, 0.035], "rot": [-37, 312, 8], "pivo": [0, 0, 0], "brilho": 15, "grupo": "cidade"},
+  {"nome": "nuvem_1", "osso": "nuvens", "visual": "bloco:minecraft:white_wool", "centro": [0.2126, 0.19, 0.5841], "tamanho": [0.44, 0.13, 0.025], "rot": [-17, 20, 9], "pivo": [0, 0, 0], "grupo": "nuvem"},
+  {"nome": "nuvem_2", "osso": "nuvens", "visual": "bloco:minecraft:white_wool", "centro": [0.156, -0.2435, -0.5821], "tamanho": [0.36, 0.12, 0.025], "rot": [22, 165, -7], "pivo": [0, 0, 0], "grupo": "nuvem"},
+  {"nome": "anel_1", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [0.3724, -0.004, 0.645], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 30, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "anel_2", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [0.7448, 0.004, 0.0], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 90, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "anel_3", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [0.3724, -0.004, -0.645], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 150, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "anel_4", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [-0.3724, 0.004, -0.645], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 210, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "anel_5", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [-0.7448, -0.004, -0.0], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 270, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "anel_6", "osso": "anel", "visual": "bloco:minecraft:yellow_stained_glass", "centro": [-0.3724, 0.004, 0.645], "tamanho": [0.9247, 0.035, 0.16], "rot": [0, 330, 0], "pivo": [0, 0, 0], "grupo": "anel"},
+  {"nome": "lua_grande", "osso": "lua1", "visual": "bloco:minecraft:end_stone", "centro": [0, 0, 0], "tamanho": [0.24, 0.24, 0.24]},
+  {"nome": "lua_pequena", "osso": "lua2", "visual": "bloco:minecraft:white_concrete", "centro": [0, 0, 0], "tamanho": [0.18, 0.18, 0.18]},
+  {"nome": "satelite_corpo", "osso": "satelite", "visual": "bloco:minecraft:iron_block", "centro": [0, 0, 0], "tamanho": [0.12, 0.12, 0.16]},
+  {"nome": "satelite_painel", "osso": "satelite", "visual": "bloco:minecraft:lapis_block", "centro": [0, 0, 0], "tamanho": [0.58, 0.025, 0.12]}
+ ]
+}

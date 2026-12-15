@@ -72,6 +72,8 @@ pub struct Stats {
     pub update_counter: i32,
     /// mod_vanillahud: a fome não aparece (e o ar desce para a linha dela, como o right_height do Forge).
     pub hide_food: bool,
+    /// mod_vanillahud: vida (e a da montaria) cancelada no Pre; a armadura desce para a linha dela (left_height).
+    pub hide_health: bool,
     /// Coração piscando (`healthUpdateCounter`) e o valor guardado em `lastPlayerHealth`.
     pub blink: bool,
     pub last_health: i32,
@@ -98,6 +100,7 @@ impl Default for Stats {
             mount: None,
             update_counter: 0,
             hide_food: false,
+            hide_health: false,
             blink: false,
             last_health: 20,
         }
@@ -140,7 +143,81 @@ fn ceil_div2(a: f32) -> i32 {
     (a / 2.0).ceil() as i32
 }
 
+/// A peça do `VanillaHud` de um ícone do `layout` (pela textura): 1 vida, 2 fome (e a vida da montaria, HEALTHMOUNT),
+/// 3 armadura, 4 ar. `true` no segundo valor: é a vida da montaria (escondida com a vida).
+pub fn icon_part(i: &Icon) -> (usize, bool) {
+    match (i.u, i.v) {
+        (_, 27) => (2, false),
+        (_, 18) => (4, false),
+        (u, 9) if u < 52 => (3, false),
+        (_, 9) => (2, true),
+        _ => (1, false),
+    }
+}
+
 /// Todos os ícones 9x9 de `renderPlayerStats` na ordem em que o Java os desenha.
+/// Peças das estatísticas no `mod_vanillahud` (índices de `VANILLA_IDS`): vida, fome, armadura, ar e experiência.
+pub const HEALTH: usize = 1;
+pub const FOOD: usize = 2;
+pub const ARMOR: usize = 3;
+pub const AIR: usize = 4;
+pub const XP: usize = 5;
+
+/// Uma linha de ícones de uma peça na tela: da esquerda à direita (px da GUI) e o topo da fileira de baixo (a vida
+/// com absorção sobe em fileiras; o estilo Número/Barra fica na primeira, a de baixo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub x0: i32,
+    pub x1: i32,
+    pub y: i32,
+}
+
+/// As linhas de vida, fome, armadura e ar a partir dos ícones do `layout` (índice = a peça): só existe a linha que o
+/// Minecraft mostraria agora (armadura 0 some, ar só embaixo d'água). Os corações da montaria ficam de fora.
+pub fn rows(icons: &[Icon]) -> [Option<Row>; 5] {
+    let mut out: [Option<Row>; 5] = [None; 5];
+    for i in icons {
+        let (part, mount) = icon_part(i);
+        if mount || part >= out.len() {
+            continue;
+        }
+        let r = out[part].get_or_insert(Row { x0: i.x, x1: i.x + 9, y: i.y });
+        r.x0 = r.x0.min(i.x);
+        r.x1 = r.x1.max(i.x + 9);
+        r.y = r.y.max(i.y);
+    }
+    out
+}
+
+/// O número de uma peça nos estilos Número/Barra e no contador: (valor, extra em amarelo). Vida em pontos como os
+/// corações (arredonda para cima), com a absorção à parte; ar em bolhas (0 a 10).
+pub fn stat_text(part: usize, s: &Stats) -> (i32, i32) {
+    match part {
+        HEALTH => (s.health.ceil().max(0.0) as i32, s.absorption.ceil().max(0.0) as i32),
+        FOOD => (s.food, 0),
+        ARMOR => (s.armor, 0),
+        AIR => (air_bubbles(s.air), 0),
+        _ => (0, 0),
+    }
+}
+
+/// Quanto da barra está cheio (0 a 1) no estilo Barra.
+pub fn stat_fraction(part: usize, s: &Stats) -> f32 {
+    let f = match part {
+        HEALTH => s.health / s.max_health.max(1.0),
+        FOOD => s.food as f32 / 20.0,
+        ARMOR => s.armor as f32 / 20.0,
+        AIR => air_bubbles(s.air) as f32 / 10.0,
+        _ => 0.0,
+    };
+    f.clamp(0.0, 1.0)
+}
+
+/// Bolhas de ar como o `GuiIngameForge.renderAir`: `ceil((ar - 2) * 10 / 300)`.
+fn air_bubbles(air: i32) -> i32 {
+    ((((air - 2) * 10) as f32 / 300.0).ceil() as i32).clamp(0, 10)
+}
+
 pub fn layout(s: &Stats, w: i32, h: i32) -> Vec<Icon> {
     let mut out = Vec::new();
     let mut put = |x: i32, y: i32, u: i32, v: i32| out.push(Icon { x, y, u, v });
@@ -153,7 +230,7 @@ pub fn layout(s: &Stats, w: i32, h: i32) -> Vec<Icon> {
     let abs = s.absorption;
     let rows = ((max + abs) / 2.0 / 10.0).ceil() as i32;
     let row_gap = (10 - (rows - 2)).max(3);
-    let armor_y = top - (rows - 1) * row_gap - 10;
+    let armor_y = if s.hide_health { top } else { top - (rows - 1) * row_gap - 10 };
     let mut abs_left = abs;
     let regen_at = if s.regeneration { s.update_counter % (max + 5.0).ceil() as i32 } else { -1 };
 
@@ -240,7 +317,7 @@ pub fn layout(s: &Stats, w: i32, h: i32) -> Vec<Icon> {
                 put(x, y, tint + 45, 27);
             }
         }
-    } else if let Some(m) = s.mount.filter(|_| s.riding) {
+    } else if let Some(m) = s.mount.filter(|_| s.riding && !s.hide_health) {
         // Vida da montaria no lugar da fome.
         let hp = m.health.ceil() as i32;
         let mut n = ((m.max_health + 0.5) as i32) / 2;
@@ -273,7 +350,7 @@ pub fn layout(s: &Stats, w: i32, h: i32) -> Vec<Icon> {
         let part = ((s.air as f64) * 10.0 / 300.0).ceil() as i32 - full;
         for i in 0..full + part {
             let x = right - i * 8 - 9;
-            let y = if s.hide_food && !s.riding { top } else { armor_y };
+            let y = if (s.hide_food && !s.riding) || (s.riding && s.hide_health) { top } else { armor_y };
             if i < full {
                 put(x, y, 16, 18);
             } else {
@@ -460,6 +537,36 @@ pub fn brightness_at(block: i32, sky: i32, world_time: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As linhas existem quando o Minecraft mostraria a peça, na posição dos ícones dela.
+    #[test]
+    fn linhas_das_pecas_vem_do_layout() {
+        let s = Stats { health: 13.4, absorption: 4.0, food: 7, armor: 12, ..Stats::default() };
+        let r = rows(&layout(&s, 427, 240));
+        let (vida, fome, arm) = (r[HEALTH].unwrap(), r[FOOD].unwrap(), r[ARMOR].unwrap());
+        assert_eq!((vida.x0, vida.y), (427 / 2 - 91, 240 - 39));
+        assert!(fome.x0 >= 427 / 2 + 10 && fome.x1 <= 427 / 2 + 91);
+        assert!(arm.y < vida.y, "a armadura fica em cima da vida");
+        assert!(r[AIR].is_none(), "fora d'água não há ar");
+        // Armadura 0 some, embaixo d'água o ar aparece.
+        let r = rows(&layout(&Stats { armor: 0, in_water: true, air: 150, ..Stats::default() }, 427, 240));
+        assert!(r[ARMOR].is_none());
+        assert!(r[AIR].is_some());
+    }
+
+    #[test]
+    fn numeros_e_barras_das_pecas() {
+        let s = Stats { health: 13.4, absorption: 4.0, food: 7, armor: 12, air: 150, ..Stats::default() };
+        assert_eq!(stat_text(HEALTH, &s), (14, 4));
+        assert_eq!(stat_text(FOOD, &s), (7, 0));
+        assert_eq!(stat_text(ARMOR, &s), (12, 0));
+        assert_eq!(stat_text(AIR, &s), (5, 0));
+        assert_eq!(stat_text(AIR, &Stats { air: 300, ..s.clone() }), (10, 0));
+        assert_eq!(stat_text(AIR, &Stats { air: -20, ..s.clone() }), (0, 0));
+        assert!((stat_fraction(HEALTH, &s) - 0.67).abs() < 0.01);
+        assert_eq!(stat_fraction(FOOD, &Stats { food: 40, ..s.clone() }), 1.0);
+        assert_eq!(stat_fraction(HEALTH, &Stats { max_health: 0.0, health: 5.0, ..s }), 1.0);
+    }
 
     fn hearts(v: &[Icon]) -> Vec<Icon> {
         v.iter().copied().filter(|i| i.v % 9 == 0 && i.u < 200 && i.y < 1000 && i.x < 1000).collect()

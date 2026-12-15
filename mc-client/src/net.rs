@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use mc_net::Connection;
 use mc_protocol::{serverbound, Reader};
 use mc_world::{parse_chunk_bulk, parse_chunk_data, ChunkData};
-use tokio::sync::mpsc as tmpsc;
+use tokio::sync::{mpsc as tmpsc, oneshot};
 
 use crate::auth::{self, Session};
 use crate::chat;
@@ -16,6 +16,9 @@ pub type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 pub enum NetEvent {
     Status(String),
     Joined { dimension: i32 },
+    /// S02 (login): o UUID do `GameProfile` com que o servidor conhece o jogador. A skin do próprio jogador é a da
+    /// entrada do tab com este UUID (`AbstractClientPlayer.getPlayerInfo`).
+    Profile { uuid: crate::entity_net::Uuid },
     /// S07: dimensão e o modo de jogo do jogador novo.
     Respawn { dimension: i32, gamemode: u8 },
     /// S20 `generic.movementSpeed`: base e modificadores (uuid, valor, operação) como o servidor mandou.
@@ -73,8 +76,9 @@ pub enum NetEvent {
     DisplayObjective { position: u8, name: String },
     /// 0x3E: modo 0 criar, 1 remover, 2 atualizar, 3 adicionar, 4 tirar jogadores.
     /// `prefix`: (prefixo, sufixo, visibilidade do nametag: 0 always, 1 never, 2 hideForOtherTeams, 3 hideForOwnTeam,
-    /// cor: `EnumChatFormatting.func_175744_a`, None para RESET ou índice fora das 16 cores).
-    Team { name: String, mode: u8, prefix: Option<(String, String, u8, Option<u8>)>, players: Vec<String> },
+    /// cor: `EnumChatFormatting.func_175744_a`, None para RESET ou índice fora das 16 cores, opções de amizade:
+    /// bit 1 fogo amigo, bit 2 `seeFriendlyInvisibles`).
+    Team { name: String, mode: u8, prefix: Option<(String, String, u8, Option<u8>, u8)>, players: Vec<String> },
     /// S0D: item/orbe pego (`collected`) por `collector`.
     Collect { collected: i32, collector: i32 },
     /// S25: rachadura que outra entidade está fazendo num bloco (0..9; fora disso some).
@@ -102,13 +106,39 @@ pub enum NetEvent {
     ResourcePack { url: String, hash: String },
     Container(crate::container_net::ContainerEvent),
     Disconnected(String),
+    /// Cópia crua de um pacote que a caixa-preta guarda na ordem de chegada ([`BRUTOS`]), mandada logo antes do
+    /// evento dele, com o instante em que a rede terminou de ler.
+    Bruto { id: u8, chegou: std::time::Instant, corpo: [u8; crate::caixa_preta::CORPO], tam: u8 },
+}
+
+/// Pacotes copiados crus para a caixa-preta: S08 posição, S12 velocidade (qualquer entidade: o KB do alvo mostra se o
+/// servidor contou o golpe como correndo), S32 transação, S27 explosão, S19 status (2 = levou dano), S0B animação
+/// (1 = levou dano) e S23 bloco.
+pub const BRUTOS: [i32; 7] = [0x08, 0x12, 0x32, 0x27, 0x1A, 0x0B, 0x23];
+
+/// O evento cru do pacote `id` (o corpo é copiado num vetor fixo, sem alocar).
+pub fn bruto(id: i32, corpo: &[u8]) -> Option<NetEvent> {
+    if !BRUTOS.contains(&id) {
+        return None;
+    }
+    let (corpo, tam) = crate::caixa_preta::copiar(corpo);
+    Some(NetEvent::Bruto { id: id as u8, chegou: std::time::Instant::now(), corpo, tam })
 }
 
 pub struct Net {
     pub events: mpsc::Receiver<NetEvent>,
     pub out: tmpsc::UnboundedSender<Vec<u8>>,
+    // Descartar a sessão também interrompe uma leitura presa esperando o servidor.
+    shutdown: oneshot::Sender<()>,
+    worker: std::thread::JoinHandle<()>,
 }
 
+impl Net {
+    pub fn stop(self) -> std::thread::JoinHandle<()> {
+        let _ = self.shutdown.send(());
+        self.worker
+    }
+}
 /// Endereço -> (host para conectar, porta). Sem porta explícita, tenta o SRV `_minecraft._tcp`.
 pub async fn resolve_addr(addr: &str) -> (String, u16) {
     if let Some((h, p)) = addr.rsplit_once(':') {
@@ -139,7 +169,7 @@ pub async fn status(addr: &str) -> Result<(String, u64), BoxErr> {
 }
 
 /// Conecta e faz o login (offline ou online, conforme o servidor pedir).
-pub async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn Fn(String)) -> Result<Connection, BoxErr> {
+async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn Fn(String)) -> Result<(Connection, mc_net::Packet), BoxErr> {
     let (host, port) = resolve_addr(addr).await;
     let mut c = Connection::connect((host.as_str(), port)).await?;
     c.send(&serverbound::handshake(&host, port, 2)).await?;
@@ -168,51 +198,98 @@ pub async fn login(addr: &str, name: &str, session: Option<&Session>, log: &dyn 
                 let mut r = Reader::new(&p.body);
                 let (uuid, name) = (r.string()?, r.string()?);
                 log(format!("login ok: {name} ({uuid})"));
-                return Ok(c);
+                return Ok((c, p));
             }
             id => return Err(format!("pacote de login inesperado 0x{id:02x}").into()),
         }
     }
 }
 
-pub fn start(addr: String, name: String, session: Option<Session>, view_distance: u8) -> Net {
+pub fn start(addr: String, name: String, session: Option<Session>, record_replay: bool) -> Net {
     let (ev_tx, ev_rx) = mpsc::channel();
     let (out_tx, out_rx) = tmpsc::unbounded_channel();
     let out = out_tx.clone();
-    std::thread::Builder::new()
+    let (shutdown, stopped) = oneshot::channel();
+    let worker = std::thread::Builder::new()
         .name("rede".into())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
-            let res = rt.block_on(run(addr, name, session, view_distance, ev_tx.clone(), out, out_rx));
-            let reason = match res {
-                Ok(r) => r,
-                Err(e) => e.to_string(),
+            let (replay, replay_worker) = if record_replay {
+                let dir = crate::settings::config_dir().join("replay_recordings");
+                match crate::replay::start(dir, addr.clone()) {
+                    Ok((sink, worker)) => (Some(sink), Some(worker)),
+                    Err(err) => {
+                        eprintln!("Não consegui iniciar a gravação do replay: {err}");
+                        (None, None)
+                    }
+                }
+            } else {
+                (None, None)
             };
-            let _ = ev_tx.send(NetEvent::Disconnected(reason));
+            let events = ev_tx.clone();
+            let res = rt.block_on(async move {
+                tokio::select! {
+                    result = run(addr, name, session, events, out, out_rx, replay) => Some(result),
+                    _ = stopped => None,
+                }
+            });
+            if let Some(res) = res {
+                let reason = match res {
+                    Ok(r) => r,
+                    Err(e) => e.to_string(),
+                };
+                let _ = ev_tx.send(NetEvent::Disconnected(reason));
+            }
+            drop(rt);
+            if let Some(worker) = replay_worker {
+                let _ = worker.join();
+            }
         })
         .expect("thread de rede");
-    Net { events: ev_rx, out: out_tx }
+    Net { events: ev_rx, out: out_tx, shutdown, worker }
 }
 
 async fn run(
     addr: String,
     name: String,
     session: Option<Session>,
-    _view_distance: u8,
     ev: mpsc::Sender<NetEvent>,
     out: tmpsc::UnboundedSender<Vec<u8>>,
     mut out_rx: tmpsc::UnboundedReceiver<Vec<u8>>,
+    replay: Option<crate::replay::Sink>,
 ) -> Result<String, BoxErr> {
     let log = |s: String| {
         let _ = ev.send(NetEvent::Status(s));
     };
-    let conn = login(&addr, &name, session.as_ref(), &log).await?;
+    let (conn, success) = match login(&addr, &name, session.as_ref(), &log).await {
+        // O servidor não achou o join na Mojang (token velho que ela ainda aceitou): renova à força e entra de novo.
+        Err(e) if session.as_ref().is_some_and(|s| s.source.is_some()) && crate::sessao::expulso_por_sessao(&e.to_string()) => {
+            log("o servidor recusou a sessão; renovando e conectando de novo".into());
+            let velha = session.clone().expect("conferido acima");
+            let nova = tokio::task::spawn_blocking(move || crate::sessao::apos_expulsao(&velha)).await??;
+            login(&addr, &name, Some(&nova), &log).await?
+        }
+        r => r?,
+    };
+    {
+        let mut r = Reader::new(&success.body);
+        if let Some(uuid) = r.string().ok().and_then(|u| crate::entity_net::Uuid::parse(&u)) {
+            let _ = ev.send(NetEvent::Profile { uuid });
+        }
+    }
+    if let Some(replay) = &replay {
+        replay.login(success);
+    }
     let _ = ev.send(NetEvent::Encrypted(conn.encrypted()));
     let (mut reader, mut writer) = conn.into_split();
+    let outgoing_replay = replay.clone();
     tokio::spawn(async move {
         while let Some(p) = out_rx.recv().await {
             if writer.send(&p).await.is_err() {
                 break;
+            }
+            if let Some(replay) = &outgoing_replay {
+                replay.client(&p);
             }
         }
     });
@@ -220,6 +297,12 @@ async fn run(
     let mut transactions_seen = false;
     loop {
         let p = reader.recv().await?;
+        if let Some(replay) = &replay {
+            replay.server(&p);
+        }
+        if let Some(b) = bruto(p.id, &p.body) {
+            let _ = ev.send(b);
+        }
         let mut r = Reader::new(&p.body);
         let event = match p.id {
             0x00 => {
@@ -358,7 +441,7 @@ async fn run(
                     let _display = r.string()?;
                     let p = r.string()?;
                     let s = r.string()?;
-                    let _friendly = r.u8()?;
+                    let friendly = r.u8()?;
                     let vis = match r.string()?.as_str() {
                         "never" => 1,
                         "hideForOtherTeams" => 2,
@@ -366,7 +449,7 @@ async fn run(
                         _ => 0,
                     };
                     let color = r.u8()? as i8;
-                    prefix = Some((p, s, vis, (0..16).contains(&color).then_some(color as u8)));
+                    prefix = Some((p, s, vis, (0..16).contains(&color).then_some(color as u8), friendly));
                 }
                 let mut players = Vec::new();
                 if mode == 0 || mode == 3 || mode == 4 {
@@ -548,3 +631,22 @@ async fn run(
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copia_crua_so_dos_pacotes_da_caixa_preta() {
+        // S12 de outra entidade: id, corpo e tamanho.
+        let Some(NetEvent::Bruto { id, corpo, tam, .. }) = bruto(0x12, &[0x2A, 0x00, 0x10, 0x0C, 0x80, 0xFF, 0xF0]) else { panic!("S12 é copiado") };
+        assert_eq!((id, tam, &corpo[..7]), (0x12, 7, &[0x2A, 0x00, 0x10, 0x0C, 0x80, 0xFF, 0xF0][..]));
+        // Explosão grande: o tamanho real vai junto, o corpo para no limite.
+        let Some(NetEvent::Bruto { tam, corpo, .. }) = bruto(0x27, &[9u8; 300]) else { panic!("S27 é copiado") };
+        assert_eq!((tam, corpo), (255, [9u8; crate::caixa_preta::CORPO]));
+        // Chunk, chat e keep-alive ficam de fora.
+        for id in [0x21, 0x02, 0x00, 0x26] {
+            assert!(bruto(id, &[1, 2, 3]).is_none(), "0x{id:02x}");
+        }
+    }
+}

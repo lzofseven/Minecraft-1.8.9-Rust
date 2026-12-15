@@ -1,5 +1,6 @@
 //! Conjunto de seções numa grade em volta da câmera, sem hash: a lista do `setupTerrain`
-//! (as seções que a BFS alcançou) e as marcas da própria BFS.
+//! (as seções que a BFS alcançou) e as marcas da própria BFS. Guarda também a ordem de entrada, para quem percorre
+//! só as seções do conjunto (o renderer) não varrer todas as carregadas. `reset` reaproveita a memória.
 
 type Key = (i32, i32, i32);
 
@@ -11,15 +12,26 @@ pub struct SectionSet {
     r: i32,
     w: i32,
     bits: Vec<bool>,
-    len: usize,
+    /// As seções na ordem em que entraram.
+    keys: Vec<Key>,
 }
 
 impl SectionSet {
     /// Vazio, cobrindo `r` colunas para cada lado de `(cx, cz)`.
     pub fn new(cx: i32, cz: i32, r: i32) -> Self {
+        let mut s = Self::default();
+        s.reset(cx, cz, r);
+        s
+    }
+
+    /// Vazio de novo, numa grade nova, sem alocar quando a memória de antes basta.
+    pub fn reset(&mut self, cx: i32, cz: i32, r: i32) {
         let r = r.max(0);
         let w = 2 * r + 1;
-        Self { ox: cx, oz: cz, r, w, bits: vec![false; (w * w * 16) as usize], len: 0 }
+        (self.ox, self.oz, self.r, self.w) = (cx, cz, r, w);
+        self.bits.clear();
+        self.bits.resize((w * w * 16) as usize, false);
+        self.keys.clear();
     }
 
     /// Índice da coluna (sem a altura) dentro da grade.
@@ -49,7 +61,7 @@ impl SectionSet {
         match self.index(&k) {
             Some(i) if !self.bits[i] => {
                 self.bits[i] = true;
-                self.len += 1;
+                self.keys.push(k);
                 true
             }
             _ => false,
@@ -57,11 +69,16 @@ impl SectionSet {
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.keys.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.keys.is_empty()
+    }
+
+    /// As seções na ordem em que entraram.
+    pub fn keys(&self) -> &[Key] {
+        &self.keys
     }
 }
 
@@ -77,5 +94,25 @@ mod tests {
         assert!(s.contains(&(11, 4, -5)) && !s.contains(&(11, 5, -5)));
         assert!(!s.insert((13, 0, -3)) && !s.insert((10, 16, -3)) && !s.insert((10, -1, -3)));
         assert_eq!(s.len(), 1);
+        assert_eq!(s.keys(), &[(11, 4, -5)]);
+    }
+
+    #[test]
+    fn reset_esvazia_e_troca_a_grade_sem_realocar() {
+        let mut s = SectionSet::new(0, 0, 3);
+        for k in [(1, 2, 3), (-3, 0, 0), (0, 15, -1)] {
+            assert!(s.insert(k));
+        }
+        let cap = s.bits.capacity();
+        s.reset(100, -50, 3);
+        assert!(s.is_empty() && s.keys().is_empty());
+        assert!(!s.contains(&(1, 2, 3)), "marca antiga não sobra");
+        assert!(s.insert((101, 2, -48)) && s.contains(&(101, 2, -48)));
+        assert_eq!(s.bits.capacity(), cap, "mesmo tamanho de grade: a memória é a mesma");
+        // Grade maior cresce; menor reaproveita.
+        s.reset(0, 0, 5);
+        assert!(s.insert((5, 0, -5)) && !s.insert((6, 0, 0)));
+        s.reset(0, 0, 1);
+        assert!(!s.contains(&(5, 0, -5)) && !s.insert((2, 0, 0)) && s.insert((1, 0, -1)));
     }
 }

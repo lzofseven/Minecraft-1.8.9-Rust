@@ -79,6 +79,9 @@ pub struct MeshData {
     pub translucent: Geometry,
     /// Pares de faces ligados pelo ar dentro da seção (`culling` do cliente).
     pub visibility: SetVisibility,
+    /// Triângulos de SOLID, CUTOUT_MIPPED e CUTOUT agrupados por direção (`crate::faces`), para o desenho pular
+    /// os grupos de costas para o olho. `None`: geometria na ordem original, desenhada inteira.
+    pub faces: [Option<crate::faces::Faces>; 3],
 }
 
 /// Seção com `BORDER` blocos de borda em cada direção.
@@ -168,7 +171,12 @@ pub fn face(geo: &mut Geometry, f: usize, lo: [f32; 3], hi: [f32; 3], base: [f32
             2 | 3 => (x * 16.0, 16.0 - y * 16.0),
             _ => (z * 16.0, 16.0 - y * 16.0),
         };
-        Vertex { pos: [base[0] + x, base[1] + y, base[2] + z], uv: atlas_uv(tex, u, v), color: rgba, light: light(c) }
+        let mut l = light(c);
+        // A ordem dos cantos aqui não segue o sentido da face: com shaderpack, a normal vem da direção.
+        if SHADER_DATA.load(std::sync::atomic::Ordering::Relaxed) {
+            l[3] = octa_encode(DIRS[f].map(|d| d as f32));
+        }
+        Vertex { pos: [base[0] + x, base[1] + y, base[2] + z], uv: atlas_uv(tex, u, v), color: rgba, light: l }
     }));
 }
 
@@ -345,6 +353,10 @@ impl Ctx<'_> {
             }
             _ => {}
         }
+        // Folhas inteligentes (`BlockTable::set_fancy_leaves`): a face entre duas folhas do mesmo bloco some.
+        if nid == id && self.t.get(st).cull_same {
+            return false;
+        }
         // isOpaqueCube do vizinho; as folhas mudam com os gráficos (BlockTable::set_fancy_leaves).
         !self.t.get(n).full_opaque
     }
@@ -381,6 +393,10 @@ impl Ctx<'_> {
         let base = [wpos[0] as f32 + off[0], wpos[1] as f32 + off[1], wpos[2] as f32 + off[2]];
         let tint = self.tint_at(st, pos, wpos);
         let full = self.t.full_cube(st);
+        let rules = if self.t.ctm.is_empty() { &[][..] } else { self.t.ctm.block(st) };
+        let (above, below) = if rules.is_empty() { (0, 0) } else {
+            (self.block([pos[0], pos[1] + 1, pos[2]]), self.block([pos[0], pos[1] - 1, pos[2]]))
+        };
         for q in &model.quads {
             if let Some(c) = q.cull {
                 let n = add(pos, c as usize);
@@ -401,16 +417,28 @@ impl Ctx<'_> {
                 ([b; 4], [1.0; 4])
             };
             let rgb = if q.tint >= 0 { tint } else { 0xFFFFFF };
+            let tex = rules.iter().find_map(|rule| rule.texture(q.face, st, above, below)).unwrap_or(q.tex);
             let mut v = [Vertex { pos: [0.0; 3], uv: [0.0; 2], color: [0; 4], light: [0; 4] }; 4];
             for i in 0..4 {
                 let p = q.pos[i];
                 let to8 = |b: u32| ((b & 0xFF) * 255 / 240).min(255) as u8;
                 v[i] = Vertex {
                     pos: [base[0] + p[0], base[1] + p[1], base[2] + p[2]],
-                    uv: atlas_uv(q.tex, q.uv[i][0], q.uv[i][1]),
+                    uv: atlas_uv(tex, q.uv[i][0], q.uv[i][1]),
                     color: tint_rgba(rgb, q.shade),
                     light: [to8(bright[i] >> 16), to8(bright[i]), (mult[i] * 255.0).round().clamp(0.0, 255.0) as u8, 0],
                 };
+            }
+            let compact = rules.iter().find_map(|rule| match rule.tiles {
+                crate::ctm::Tiles::Compact(tiles) if rule.matches(q.face, st) => Some(tiles),
+                _ => None,
+            });
+            if compact.is_some_and(|tiles| {
+                compact_quad(geo, q, v, tiles, |delta| {
+                    self.block(std::array::from_fn(|i| pos[i] + delta[i])) == st
+                })
+            }) {
+                continue;
             }
             geo.quad_fixed(v);
         }
@@ -481,6 +509,92 @@ impl Ctx<'_> {
     }
 }
 
+/// Aplica CTM de cinco tiles a faces de bloco com UVs completos. O eixo da textura
+/// vem do modelo, inclusive nas faces giradas ou espelhadas.
+fn compact_quad(
+    geo: &mut Geometry,
+    quad: &BakedQuad,
+    vertices: [Vertex; 4],
+    tiles: [u16; 5],
+    connected: impl Fn([i32; 3]) -> bool,
+) -> bool {
+    let mut corners = [usize::MAX; 4];
+    for (i, uv) in quad.uv.iter().enumerate() {
+        let corner = |v: f32| match v {
+            0.0 => Some(0),
+            16.0 => Some(1),
+            _ => None,
+        };
+        let (Some(u), Some(v)) = (corner(uv[0]), corner(uv[1])) else { return false };
+        corners[u + 2 * v] = i;
+    }
+    if corners.contains(&usize::MAX) {
+        return false;
+    }
+    let axis = |to: usize| {
+        let offset: [f32; 3] = std::array::from_fn(|i| quad.pos[corners[to]][i] - quad.pos[corners[0]][i]);
+        let step = offset.map(|v| v.round() as i32);
+        (step.iter().map(|v| v.abs()).sum::<i32>() == 1
+            && (0..3).all(|i| (offset[i] - step[i] as f32).abs() < 0.001)).then_some(step)
+    };
+    let (Some(u), Some(v)) = (axis(1), axis(2)) else { return false };
+    let quadrants: [u16; 4] = std::array::from_fn(|q| {
+        let horizontal = u.map(|v| if q & 1 == 0 { -v } else { v });
+        let vertical = v.map(|v| if q & 2 == 0 { -v } else { v });
+        tiles[match (connected(horizontal), connected(vertical)) {
+            (false, false) => 0,
+            (true, false) => 3,
+            (false, true) => 2,
+            (true, true) if connected(std::array::from_fn(|i| horizontal[i] + vertical[i])) => 1,
+            (true, true) => 4,
+        }]
+    });
+    if quadrants.iter().all(|&tile| tile == quadrants[0]) {
+        let mut v = vertices;
+        for (vertex, &[u, w]) in v.iter_mut().zip(&quad.uv) {
+            vertex.uv = atlas_uv(quadrants[0], u, w);
+        }
+        geo.quad_fixed(v);
+        return true;
+    }
+    for (q, tile) in quadrants.into_iter().enumerate() {
+        let mut vertices_out = vertices;
+        for (corner, &index) in corners.iter().enumerate() {
+            let u = ((q & 1) + (corner & 1)) as f32 * 0.5;
+            let v = ((q >> 1) + (corner >> 1)) as f32 * 0.5;
+            let interp = |f: &dyn Fn(Vertex) -> f32| {
+                let p = corners.map(|i| f(vertices[i]));
+                p[0] * (1.0 - u) * (1.0 - v) + p[1] * u * (1.0 - v) + p[2] * (1.0 - u) * v + p[3] * u * v
+            };
+            vertices_out[index].pos = std::array::from_fn(|i| interp(&|vertex| vertex.pos[i]));
+            vertices_out[index].light = std::array::from_fn(|i| interp(&|vertex| vertex.light[i] as f32).round() as u8);
+            vertices_out[index].uv = atlas_uv(tile, u * 16.0, v * 16.0);
+        }
+        geo.quad_fixed(vertices_out);
+    }
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn compact_ctm_uses_the_inner_corner_only_where_two_neighbors_touch() {
+    let quad = BakedQuad {
+        pos: [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        uv: [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]],
+        tex: 0, face: 2, cull: Some(2), tint: -1, shade: 1.0,
+    };
+    let base = quad.pos.map(|pos| Vertex { pos, uv: [0.0; 2], color: [255; 4], light: [0; 4] });
+    let mut geometry = Geometry::default();
+    assert!(compact_quad(&mut geometry, &quad, base, [0, 1, 2, 3, 4], |delta| {
+        matches!(delta, [-1, 0, 0] | [0, 1, 0])
+    }));
+    assert_eq!(geometry.vertices.len(), 16);
+    assert_eq!(geometry.vertices[0].uv, atlas_uv(4, 0.0, 0.0));
+    assert_eq!(geometry.vertices[4].uv, atlas_uv(2, 8.0, 0.0));
+    assert_eq!(geometry.vertices[8].uv, atlas_uv(3, 0.0, 8.0));
+    assert_eq!(geometry.vertices[12].pos, [0.5, 0.5, 0.0]);
+}
+
 /// `getAoBrightness`: média dos quatro, trocando os zeros pelo centro.
 fn ao_bright(a: Bright, b: Bright, c: Bright, center: Bright) -> Bright {
     let a = if a == 0 { center } else { a };
@@ -526,6 +640,11 @@ pub fn mesh_section(p: &Padded, origin: [i32; 3], t: &BlockTable) -> MeshData {
         }
     }
     m.visibility = section_visibility(p, t);
+    for (f, g) in m.faces.iter_mut().zip([&mut m.opaque, &mut m.cutout_mipped, &mut m.cutout]) {
+        if !g.is_empty() {
+            *f = Some(crate::faces::agrupar(g));
+        }
+    }
     m
 }
 
@@ -537,8 +656,87 @@ pub fn mesh_one(p: &Padded, origin: [i32; 3], t: &BlockTable, cell: [i32; 3]) ->
     m
 }
 
+/// Com shaderpack ligado (`mc_render::shaderpack`): cada vértice do terreno leva a normal da face
+/// (octaédrica em `light[3]`) e o id do bloco (`color[3]`, o `mc_Entity` do OptiFine; ids do 1.8.9 < 256).
+/// Muda o formato do terreno: trocar exige refazer as malhas.
+pub static SHADER_DATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Normal em um byte: octaédrica com 4 bits por eixo (0..14 ↔ -1..1, os eixos saem exatos).
+pub fn octa_encode(n: [f32; 3]) -> u8 {
+    let s = n[0].abs() + n[1].abs() + n[2].abs();
+    if s == 0.0 {
+        return 0x7F;
+    }
+    let (mut x, mut y) = (n[0] / s, n[1] / s);
+    if n[2] < 0.0 {
+        let (ox, oy) = (x, y);
+        x = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
+        y = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
+    }
+    let q = |v: f32| ((v + 1.0) * 7.0).round().clamp(0.0, 14.0) as u8;
+    (q(x) << 4) | q(y)
+}
+
+pub fn octa_decode(b: u8) -> [f32; 3] {
+    let x = (b >> 4) as f32 / 7.0 - 1.0;
+    let y = (b & 15) as f32 / 7.0 - 1.0;
+    let mut n = [x, y, 1.0 - x.abs() - y.abs()];
+    if n[2] < 0.0 {
+        n[0] = (1.0 - y.abs()) * if x >= 0.0 { 1.0 } else { -1.0 };
+        n[1] = (1.0 - x.abs()) * if y >= 0.0 { 1.0 } else { -1.0 };
+    }
+    let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|v| v / l)
+}
+
+/// Grava normal e id nos quads emitidos a partir do índice `i0` (6 índices por quad). A normal é a do
+/// primeiro triângulo na ordem desenhada, salvo onde o emissor já pôs a normal (`face`).
+pub fn mark_shader_data(geo: &mut Geometry, i0: usize, id: u8) {
+    for q in geo.indices[i0..].chunks(6) {
+        let [a, b, c] = [q[0], q[1], q[2]].map(|k| geo.vertices[k as usize].pos);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        // Quads dos modelos (`FaceBakery`): anti-horários vistos de fora, então u × v aponta para fora.
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let enc = octa_encode(n);
+        for &k in q {
+            let vx = &mut geo.vertices[k as usize];
+            // 0 = sem normal (nenhuma normal unitária codifica para 0): quem emitiu com normal explícita fica.
+            if vx.light[3] == 0 {
+                vx.light[3] = enc;
+            }
+            vx.color[3] = id;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mesh_cell(p: &Padded, origin: [i32; 3], t: &BlockTable, x: i32, y: i32, z: i32, m: &mut MeshData, boxes: &mut Vec<Aabb>) {
+    if !SHADER_DATA.load(std::sync::atomic::Ordering::Relaxed) {
+        return mesh_cell_inner(p, origin, t, x, y, z, m, boxes);
+    }
+    let st = p.block(x, y, z);
+    let layer = |m: &mut MeshData| -> usize {
+        match t.get(st).layer {
+            Layer::Opaque => m.opaque.indices.len(),
+            Layer::CutoutMipped => m.cutout_mipped.indices.len(),
+            Layer::Cutout => m.cutout.indices.len(),
+            Layer::Translucent => m.translucent.indices.len(),
+        }
+    };
+    let i0 = layer(m);
+    mesh_cell_inner(p, origin, t, x, y, z, m, boxes);
+    let geo = match t.get(st).layer {
+        Layer::Opaque => &mut m.opaque,
+        Layer::CutoutMipped => &mut m.cutout_mipped,
+        Layer::Cutout => &mut m.cutout,
+        Layer::Translucent => &mut m.translucent,
+    };
+    mark_shader_data(geo, i0, (st >> 4).min(255) as u8);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_cell_inner(p: &Padded, origin: [i32; 3], t: &BlockTable, x: i32, y: i32, z: i32, m: &mut MeshData, boxes: &mut Vec<Aabb>) {
     let st = p.block(x, y, z);
     if st == 0 {
         return;
@@ -679,6 +877,28 @@ mod tests {
     }
 
     #[test]
+    fn folhas_inteligentes_tiram_so_a_face_entre_folhas() {
+        use crate::blocks::Folhas;
+        let mut p = Padded::new(0xF0);
+        // Duas folhas de carvalho lado a lado e uma pedra encostada na segunda.
+        p.blocks[Padded::idx(5, 5, 5)] = 18 << 4;
+        p.blocks[Padded::idx(6, 5, 5)] = 18 << 4;
+        p.blocks[Padded::idx(7, 5, 5)] = 1 << 4;
+        let faces = |p: &Padded, folhas| {
+            let mut t = BlockTable::new();
+            t.set_fancy_leaves(folhas);
+            mesh_section(p, [0, 0, 0], &t).cutout_mipped.indices.len() / 6
+        };
+        // Bonitas: 6 + 6, menos a face que encosta na pedra.
+        assert_eq!(faces(&p, Folhas::Bonitas), 11);
+        // Inteligentes: some o par de faces entre as duas folhas; a de fora fica igual.
+        assert_eq!(faces(&p, Folhas::Inteligentes), 9);
+        // Folha de outro bloco (161, acácia) não esconde a de carvalho.
+        p.blocks[Padded::idx(6, 5, 5)] = 161 << 4;
+        assert_eq!(faces(&p, Folhas::Inteligentes), 11);
+    }
+
+    #[test]
     fn corner_next_to_wall_is_darker() {
         let t = BlockTable::new();
         let mut p = Padded::new(0xF0);
@@ -692,6 +912,35 @@ mod tests {
         let near = smooth_corner(&p, &t, [5, 0, 5], UP, [0.5, 1.0, 0.0]);
         let open = smooth_corner(&p, &t, [5, 0, 5], UP, [0.5, 1.0, 1.0]);
         assert!(near[2] < open[2], "AO perto da parede: {near:?} vs {open:?}");
+    }
+
+    #[test]
+    fn normal_do_shaderpack_aponta_para_fora() {
+        let t = BlockTable::new();
+        let mut p = Padded::new(0xF0);
+        p.blocks[Padded::idx(5, 5, 5)] = 1 << 4;
+        SHADER_DATA.store(true, std::sync::atomic::Ordering::Relaxed);
+        let m = mesh_section(&p, [0, 0, 0], &t);
+        SHADER_DATA.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Centro do bloco em (5.5, 5.5, 5.5): a normal de cada quad aponta para longe dele.
+        for q in m.opaque.indices.chunks(6) {
+            let v = q.iter().map(|&k| m.opaque.vertices[k as usize]).collect::<Vec<_>>();
+            let c = [0, 1, 2].map(|a| v.iter().map(|x| x.pos[a]).sum::<f32>() / 6.0 - 5.5);
+            let n = octa_decode(v[0].light[3]);
+            let d = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
+            assert!(d > 0.4, "normal {n:?} da face em {c:?}");
+            assert_eq!(v[0].color[3], 1);
+        }
+        // Quad de modelo (ordem do FaceBakery, face de cima): a normal sai pelo enrolamento.
+        let mut g = Geometry::default();
+        let vx = |p: [f32; 3]| Vertex { pos: p, uv: [0.0; 2], color: [255; 4], light: [0; 4] };
+        g.quad_fixed([vx([0.0, 1.0, 0.0]), vx([0.0, 1.0, 1.0]), vx([1.0, 1.0, 1.0]), vx([1.0, 1.0, 0.0])]);
+        mark_shader_data(&mut g, 0, 2);
+        assert!(octa_decode(g.vertices[0].light[3])[1] > 0.9, "quad de cima: {:?}", octa_decode(g.vertices[0].light[3]));
+        for n in [[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.6, 0.8, 0.0]] {
+            let d = octa_decode(octa_encode(n));
+            assert!(d.iter().zip(n).map(|(a, b)| a * b).sum::<f32>() > 0.97, "{n:?} → {d:?}");
+        }
     }
 
     #[test]

@@ -268,13 +268,21 @@ pub struct FirstPerson {
     slot: i32,
     pub equipped: f32,
     pub prev_equipped: f32,
+    /// Slot da hotbar de onde `item` saiu (o Java guarda a referência da pilha; aqui a "mesma pilha" é a do
+    /// mesmo slot com o mesmo conteúdo, ver `same_object`).
+    item_slot: i32,
 }
 
 impl Default for FirstPerson {
     fn default() -> Self {
-        Self { item: None, slot: -1, equipped: 0.0, prev_equipped: 0.0 }
+        Self { item: None, slot: -1, equipped: 0.0, prev_equipped: 0.0, item_slot: -1 }
     }
 }
+
+/// Passo máximo do `equippedProgress` por tick (`float f = 0.4F`, o `reequipSpeed` padrão do OverflowAnimations).
+const EQUIP_STEP: f32 = 0.4;
+/// Abaixo disto o item da mão troca (`equippedProgress < 0.1F`).
+const EQUIP_SWAP: f32 = 0.1;
 
 /// `ItemStack.getIsItemStackEqual`: quantidade, item, dano e NBT.
 fn same_stack(a: &Slot, b: &Slot) -> bool {
@@ -282,20 +290,61 @@ fn same_stack(a: &Slot, b: &Slot) -> bool {
 }
 
 impl FirstPerson {
-    /// `ItemRenderer.updateEquippedItem`.
-    pub fn update_equipped(&mut self, held: Option<&Slot>, selected: u8) {
+    /// `stack == this.itemToRender` do Java (mesmo objeto): veio do slot atual e não mudou desde então.
+    fn same_object(&self, held: &Slot, selected: i32) -> bool {
+        self.item_slot == selected && self.item.as_ref().is_some_and(|i| same_stack(i, held))
+    }
+
+    /// `ItemRenderer.updateEquippedItem`. `legacy` = `equipAnimationVersion V1_7` do OverflowAnimations
+    /// (`MixinItemInHandRenderer_EquipAnimation`, o mesmo teste do 1.7.10): mantém com o mesmo slot e a mesma
+    /// pilha; uma pilha nova com o mesmo item e dano é adotada sem animar; trocar de slot sempre re-equipa.
+    /// Sem `legacy`, o 1.8.9: re-equipa quando a pilha muda (`getIsItemStackEqual`), seja qual for o slot.
+    pub fn update_equipped(&mut self, held: Option<&Slot>, selected: u8, legacy: bool) {
         self.prev_equipped = self.equipped;
-        let flag = match (&self.item, held) {
-            (Some(a), Some(b)) => !same_stack(a, b),
-            (None, None) => false,
-            _ => true,
+        let sel = selected as i32;
+        let reequip = if legacy {
+            let mut keep = self.slot == sel && held.is_some_and(|h| self.same_object(h, sel));
+            if self.item.is_none() && held.is_none() {
+                keep = true;
+            }
+            if let (Some(h), Some(i)) = (held, &self.item) {
+                if !self.same_object(h, sel) && h.id == i.id && h.damage == i.damage {
+                    self.item = Some(h.clone());
+                    self.item_slot = sel;
+                    keep = true;
+                }
+            }
+            !keep
+        } else {
+            match (&self.item, held) {
+                (Some(a), Some(b)) => !same_stack(a, b),
+                (None, None) => false,
+                _ => true,
+            }
         };
-        let f = 0.4f32;
-        let target = if flag { 0.0 } else { 1.0 };
-        self.equipped += (target - self.equipped).clamp(-f, f);
-        if self.equipped < 0.1 {
+        let target = if reequip { 0.0 } else { 1.0 };
+        self.equipped += (target - self.equipped).clamp(-EQUIP_STEP, EQUIP_STEP);
+        if self.equipped < EQUIP_SWAP {
             self.item = held.cloned();
-            self.slot = selected as i32;
+            self.slot = sel;
+            self.item_slot = sel;
+        }
+    }
+
+    /// `resetEquippedProgress` (bloco colocado ou clique no criativo) e `resetEquippedProgress2` (o item usado no
+    /// ar mudou a pilha): o progresso vai a zero e o `updateEquippedItem` do mesmo tick o sobe de novo.
+    pub fn reset_equipped(&mut self) {
+        self.equipped = 0.0;
+    }
+
+    /// O próprio cliente mudou a pilha da mão no lugar (bloco colocado, comida ou poção consumida, desgaste da
+    /// espada ou da ferramenta): no Java o `itemToRender` é esse mesmo objeto, então a mudança vale para ele
+    /// também e não conta como troca.
+    pub fn local_change(&mut self, held: Option<&Slot>, selected: u8) {
+        if let (Some(h), Some(i)) = (held, &mut self.item) {
+            if self.item_slot == selected as i32 && h.id == i.id {
+                *i = h.clone();
+            }
         }
     }
 
@@ -618,24 +667,118 @@ fn generated(layers: Vec<(RgbaImage, u32)>, (display, display_tp): (Option<Displ
 mod tests {
     use super::*;
 
+    fn stack(id: i16, count: u8, damage: i16) -> Slot {
+        Slot { id, count, damage, nbt: None, raw_nbt: Vec::new() }
+    }
+
+    /// Roda `n` ticks com `held` no slot `sel` e devolve o `equippedProgress` de cada um.
+    fn run(fp: &mut FirstPerson, held: Option<&Slot>, sel: u8, legacy: bool, n: usize) -> Vec<f32> {
+        (0..n).map(|_| {
+            fp.update_equipped(held, sel, legacy);
+            (fp.equipped * 1e4).round() / 1e4
+        }).collect()
+    }
+
+    /// A mão parada com `held` no slot `sel` (progresso 1).
+    fn settled(held: &Slot, sel: u8, legacy: bool) -> FirstPerson {
+        let mut fp = FirstPerson::default();
+        run(&mut fp, Some(held), sel, legacy, 5);
+        assert_eq!(fp.equipped, 1.0);
+        fp
+    }
+
     #[test]
     fn troca_de_item_desce_e_sobe_como_no_java() {
-        let mut fp = FirstPerson::default();
-        let s = Slot { id: 1, count: 1, damage: 0, nbt: None, raw_nbt: Vec::new() };
-        // Começa vazio: progresso 0 -> sobe 0,4 por tick até 1.
-        fp.update_equipped(None, 0);
-        assert_eq!(fp.equipped, 0.4);
-        fp.update_equipped(None, 0);
-        fp.update_equipped(None, 0);
-        assert_eq!(fp.equipped, 1.0);
-        // Pega um bloco: desce até < 0,1, troca, e volta a subir.
-        let mut seq = Vec::new();
-        for _ in 0..6 {
-            fp.update_equipped(Some(&s), 0);
-            seq.push(fp.equipped);
+        for legacy in [false, true] {
+            let mut fp = FirstPerson::default();
+            let s = stack(1, 1, 0);
+            // Começa vazio: progresso 0 -> sobe 0,4 por tick até 1.
+            assert_eq!(run(&mut fp, None, 0, legacy, 3), [0.4, 0.8, 1.0]);
+            // Pega um bloco: desce 0,4 por tick, troca abaixo de 0,1 e sobe de novo.
+            assert_eq!(run(&mut fp, Some(&s), 0, legacy, 6), [0.6, 0.2, 0.0, 0.4, 0.8, 1.0], "legacy {legacy}");
+            assert!(fp.item.is_some());
         }
-        assert!((seq[0] - 0.6).abs() < 1e-6 && (seq[1] - 0.2).abs() < 1e-6, "{seq:?}");
-        assert!(fp.item.is_some() && seq[5] == 1.0, "{seq:?}");
+    }
+
+    #[test]
+    fn colocar_bloco_zera_e_sobe_em_tres_ticks() {
+        // rightClickMouse: `--stackSize` no próprio objeto e, com a quantidade mudada, resetEquippedProgress; o
+        // updateEquippedItem do mesmo tick vem depois. Nos dois estilos: 0 -> 0,4 -> 0,8 -> 1.
+        for legacy in [false, true] {
+            let mut fp = settled(&stack(1, 64, 0), 0, legacy);
+            let after = stack(1, 63, 0);
+            fp.local_change(Some(&after), 0);
+            fp.reset_equipped();
+            assert_eq!(run(&mut fp, Some(&after), 0, legacy, 4), [0.4, 0.8, 1.0, 1.0], "legacy {legacy}");
+            // O quadro logo depois do clique interpola de prev = 0: a mão some na hora, como no Java.
+            assert_eq!(fp.item.as_ref().map(|i| i.count), Some(63));
+        }
+    }
+
+    #[test]
+    fn ultimo_bloco_colocado_esvazia_a_mao() {
+        // Pilha de 1: o slot vira null (sem reset); a mão vazia sobe depois de baixar o item.
+        for legacy in [false, true] {
+            let mut fp = settled(&stack(1, 1, 0), 0, legacy);
+            fp.local_change(None, 0);
+            assert_eq!(run(&mut fp, None, 0, legacy, 6), [0.6, 0.2, 0.0, 0.4, 0.8, 1.0], "legacy {legacy}");
+            assert!(fp.item.is_none());
+        }
+    }
+
+    #[test]
+    fn desgaste_local_da_espada_nao_re_equipa() {
+        // Golpe num jogador: o hitEntity gasta 1 no próprio objeto; o S2F que chega depois traz o mesmo dano.
+        for legacy in [false, true] {
+            let mut fp = settled(&stack(276, 1, 10), 0, legacy);
+            let gasta = stack(276, 1, 11);
+            fp.local_change(Some(&gasta), 0);
+            assert_eq!(run(&mut fp, Some(&gasta), 0, legacy, 3), [1.0, 1.0, 1.0], "legacy {legacy}");
+        }
+    }
+
+    #[test]
+    fn pilha_nova_do_servidor_re_equipa_so_no_1_8() {
+        // Pegar flechas do chão: o servidor manda o slot (objeto novo) com outra quantidade.
+        let (a, b) = (stack(262, 10, 0), stack(262, 11, 0));
+        let mut fp = settled(&a, 0, false);
+        assert_eq!(run(&mut fp, Some(&b), 0, false, 2), [0.6, 0.2]);
+        let mut fp = settled(&a, 0, true);
+        assert_eq!(run(&mut fp, Some(&b), 0, true, 2), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn trocar_de_slot_com_o_mesmo_item_re_equipa_so_no_1_7() {
+        let s = stack(4, 64, 0);
+        // 1.8.9: pilhas iguais em slots diferentes não animam.
+        let mut fp = settled(&s, 0, false);
+        assert_eq!(run(&mut fp, Some(&s), 1, false, 3), [1.0, 1.0, 1.0]);
+        // 1.7: no primeiro tick adota a pilha nova (mesmo item e dano); no seguinte o slot difere -> re-equipa.
+        let mut fp = settled(&s, 0, true);
+        assert_eq!(run(&mut fp, Some(&s), 1, true, 6), [1.0, 0.6, 0.2, 0.0, 0.4, 0.8]);
+        assert_eq!(fp.slot, 1);
+    }
+
+    #[test]
+    fn mesma_pilha_com_outra_quantidade_nao_re_equipa_no_1_7() {
+        // Pegou itens do chão ou o servidor mandou o slot de novo com outra quantidade ou NBT.
+        let mut fp = settled(&stack(262, 10, 0), 2, true);
+        assert_eq!(run(&mut fp, Some(&stack(262, 32, 0)), 2, true, 3), [1.0, 1.0, 1.0]);
+        let mut named = stack(262, 32, 0);
+        named.raw_nbt = vec![10, 0, 0, 0];
+        assert_eq!(run(&mut fp, Some(&named), 2, true, 2), [1.0, 1.0]);
+        // Dano diferente é outro item: re-equipa.
+        assert_eq!(run(&mut fp, Some(&stack(262, 32, 1)), 2, true, 2), [0.6, 0.2]);
+    }
+
+    #[test]
+    fn mao_vazia_para_vazia_fica_parada() {
+        for legacy in [false, true] {
+            let mut fp = FirstPerson::default();
+            run(&mut fp, None, 0, legacy, 3);
+            // Trocar de slot vazio para outro vazio: nada a re-equipar nos dois estilos.
+            assert_eq!(run(&mut fp, None, 5, legacy, 2), [1.0, 1.0]);
+        }
     }
 
     #[test]

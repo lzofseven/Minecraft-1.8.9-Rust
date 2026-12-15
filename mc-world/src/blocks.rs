@@ -131,11 +131,23 @@ const COLORS: [&str; 16] = [
 ];
 const WOODS: [&str; 6] = ["oak", "spruce", "birch", "jungle", "acacia", "big_oak"];
 
+/// Como as folhas são desenhadas (`BlockTable::set_fancy_leaves`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folhas {
+    /// Cubo opaco (gráficos rápidos).
+    Rapidas,
+    /// Recorte com todas as faces (gráficos bonitos, o vanilla).
+    Bonitas,
+    /// Recorte sem as faces entre folhas do mesmo bloco (`ofTrees:4`, Cull Leaves).
+    Inteligentes,
+}
+
 #[derive(Clone)]
 pub struct BlockTable {
     infos: Vec<BlockInfo>,
     /// Texturas usadas, na ordem dos índices do atlas.
     pub textures: Vec<String>,
+    pub ctm: crate::ctm::Rules,
     names: HashMap<String, u16>,
     /// Planta dupla por tipo: [baixo, cima].
     pub double_plant: [[u16; 2]; 6],
@@ -221,6 +233,7 @@ impl BlockTable {
         let mut t = Self {
             infos: vec![unknown.clone(); 4096],
             textures: Vec::new(),
+            ctm: Default::default(),
             names: HashMap::new(),
             double_plant: [[0; 2]; 6],
             destroy: [0; 10],
@@ -399,12 +412,17 @@ impl BlockTable {
 
     /// Caixa de seleção (`getSelectedBoundingBox`) se o raio pode parar no bloco (`canCollideCheck`).
     pub fn selection(&self, st: u16, nb: &dyn Fn(i32, i32, i32) -> u16) -> Option<[f64; 6]> {
-        let g = gen::FLAGS[(st >> 4) as usize & 255];
-        if g & gen::F_COLLIDABLE == 0 || g & gen::F_LIQUID != 0 {
+        if !self.collidable(st) {
             return None;
         }
         let (_, sel) = self.shape_entry(st, nb)?;
         (sel != u16::MAX).then(|| gen::BOXES[sel as usize])
+    }
+
+    /// `Block.canCollideCheck(state, false)`: `isCollidable` e não é líquido (o raio da mira testa o bloco).
+    pub fn collidable(&self, st: u16) -> bool {
+        let g = gen::FLAGS[(st >> 4) as usize & 255];
+        g & gen::F_COLLIDABLE != 0 && g & gen::F_LIQUID == 0
     }
 
     /// `isTranslucent` (material que não bloqueia luz).
@@ -487,7 +505,7 @@ impl BlockTable {
         }
     }
 
-    fn tex(&mut self, name: &str) -> u16 {
+    pub fn tex(&mut self, name: &str) -> u16 {
         if let Some(&i) = self.names.get(name) {
             return i;
         }
@@ -504,12 +522,16 @@ impl BlockTable {
 
     /// `BlockLeaves.setGraphicsLevel`, chamado por `RenderGlobal.loadRenderers`: nos gráficos rápidos a folha
     /// é cubo opaco (`isOpaqueCube`, esconde os vizinhos e fecha a visibilidade) na camada SOLID; nos
-    /// bonitos, recorte (CUTOUT_MIPPED) que não esconde nada. A tabela nasce nos bonitos.
-    pub fn set_fancy_leaves(&mut self, fancy: bool) {
+    /// bonitos, recorte (CUTOUT_MIPPED) que não esconde nada. A tabela nasce nos bonitos. Nas inteligentes
+    /// (`ofTrees:4` do OptiFine, o mesmo do mod Cull Leaves), bonitas sem as faces entre duas folhas do mesmo
+    /// bloco: a copa fica igual por fora e a placa deixa de desenhar o miolo.
+    pub fn set_fancy_leaves(&mut self, folhas: Folhas) {
+        let fancy = folhas != Folhas::Rapidas;
         for id in [18usize, 161] {
             for info in &mut self.infos[id << 4..(id + 1) << 4] {
                 info.layer = if fancy { Layer::CutoutMipped } else { Layer::Opaque };
                 info.full_opaque = !fancy;
+                info.cull_same = folhas == Folhas::Inteligentes;
             }
         }
     }
@@ -1199,12 +1221,17 @@ mod tests {
         assert!(t.get(1 << 4).full_opaque);
         assert!(!t.get(18 << 4).full_opaque, "folhas não escondem vizinhos");
         let mut rapido = BlockTable::new();
-        rapido.set_fancy_leaves(false);
+        rapido.set_fancy_leaves(Folhas::Rapidas);
         assert!(rapido.get(18 << 4).full_opaque && rapido.get(161 << 4 | 1).full_opaque, "folhas rápidas são cubo opaco");
         assert_eq!(rapido.get(18 << 4).layer, Layer::Opaque);
-        rapido.set_fancy_leaves(true);
-        assert!(!rapido.get(18 << 4).full_opaque);
+        rapido.set_fancy_leaves(Folhas::Bonitas);
+        assert!(!rapido.get(18 << 4).full_opaque && !rapido.get(18 << 4).cull_same);
         assert_eq!(rapido.get(18 << 4).layer, Layer::CutoutMipped);
+        rapido.set_fancy_leaves(Folhas::Inteligentes);
+        assert!(!rapido.get(161 << 4).full_opaque && rapido.get(161 << 4).cull_same, "inteligentes: recorte que esconde a folha vizinha");
+        assert_eq!(rapido.get(161 << 4).layer, Layer::CutoutMipped);
+        rapido.set_fancy_leaves(Folhas::Bonitas);
+        assert!(!rapido.get(161 << 4).cull_same, "voltar às bonitas devolve as faces internas");
         assert_eq!(t.get(2 << 4).layer, Layer::CutoutMipped, "grama: a camada da lateral precisa do recorte");
         assert_eq!(t.get(20 << 4).layer, Layer::Cutout, "vidro: CUTOUT, sem mipmap");
         assert!(!t.get(44 << 4).full_opaque, "laje não é cubo inteiro");

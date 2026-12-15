@@ -136,6 +136,27 @@ impl PackScreen {
             .collect()
     }
 
+    pub fn apply_profile(&mut self, names: &[String]) -> Result<(), String> {
+        let mut all: Vec<Entry> = self.available.iter().chain(&self.selected).filter_map(|item| {
+            if let Item::Pack(pack) = item { Some(pack.clone()) } else { None }
+        }).collect();
+        let mut selected = Vec::with_capacity(names.len() + 1);
+        for name in names.iter().rev() {
+            let i = all.iter().position(|e| &e.name == name).ok_or_else(|| name.clone())?;
+            selected.push(Item::Pack(all.remove(i)));
+        }
+        if let Some(default) = self.selected.last() {
+            selected.push(default.clone());
+        }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        self.available = all.into_iter().map(Item::Pack).collect();
+        self.selected = selected;
+        self.avail_list.scroll = 0.0;
+        self.sel_list.scroll = 0.0;
+        self.changed = true;
+        Ok(())
+    }
+
     /// O atlas da GUI foi refeito: todos os ícones precisam subir de novo.
     pub fn reset_icons(&mut self) {
         self.icons.clear();
@@ -382,6 +403,15 @@ mod tests {
         assert_eq!(names(&s.selected), vec!["c", "b", "Default"]);
         assert_eq!(s.chosen().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["b", "c"]);
         assert!(!s.changed);
+    }
+
+    #[test]
+    fn profile_preserves_order_and_leaves_selection_intact_if_a_pack_is_missing() {
+        let mut s = screen();
+        s.apply_profile(&["c".into(), "a".into()]).unwrap();
+        assert_eq!(names(&s.selected), ["a", "c", "Default"]);
+        assert_eq!(s.apply_profile(&["missing".into(), "b".into()]), Err("missing".into()));
+        assert_eq!(names(&s.selected), ["a", "c", "Default"]);
     }
 
     #[test]

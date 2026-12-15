@@ -143,7 +143,7 @@ fn at(nb: Nb, f: usize) -> u16 {
 }
 
 /// `World.doesBlockHaveSolidTopSurface`.
-fn solid_top(p: &dyn Props, st: u16) -> bool {
+pub fn solid_top(p: &dyn Props, st: u16) -> bool {
     let (id, m) = (st >> 4, st & 15);
     p.opaque_full(st)
         || (is_stairs(id) && m & 4 != 0)

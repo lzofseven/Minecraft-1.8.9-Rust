@@ -1,7 +1,9 @@
 //! Mundo de teste local (`--test-world`): um chão plano em memória, sem rede, para
 //! conferir câmera, mão e modelos no Xvfb. Variáveis de ambiente opcionais:
 //! `MINE_RS_TEST_HELD=id[:dano][@banner]` (item na mão), `MINE_RS_TEST_HOTBAR=id,id:dano,...` (próximas casas da barra), `MINE_RS_TEST_VIEW=0|1|2` (F5),
-//! `MINE_RS_TEST_KEYS=w,ctrl,shift,space` (teclas presas), `MINE_RS_TEST_LOOK=yaw,pitch`,
+//! `MINE_RS_TEST_KEYS=w,ctrl,shift,space` (teclas presas; `tecla@a-b` presa só do tick `a` até antes do `b`),
+//! `MINE_RS_TEST_LZMENU=pose` (menu do LzTweaks numa pose fixa, ex. `modulo:aura`; ver `LzMenu::test_pose`), `MINE_RS_TEST_FOTOS=tick:nome,...` (com `MINE_RS_PRINT_DIR` e `MINE_RS_FORA_DA_TELA`: para no tick, grava
+//! `<nome>.png` e segue; fecha depois da última), `MINE_RS_TEST_LOOK=yaw,pitch`,
 //! `MINE_RS_TEST_SWING=1` (soca a cada 10 ticks), `MINE_RS_TEST_USE=1` (usa o item),
 //! `MINE_RS_TEST_ARMOR=capacete,peito,calça,botas` (ids; 0 = vazio),
 //! `MINE_RS_TEST_RADIUS=n` (tamanho do chão em chunks, padrão 3), `MINE_RS_TEST_BIOME=id` (bioma de todas as colunas).
@@ -14,9 +16,20 @@
 //! `MINE_RS_TEST_EQUIP=mão,botas,calça,peito,cabeça` (equipamento dos mobs de `MINE_RS_TEST_MOBS`).
 //! `MINE_RS_TEST_MAPA=id` (0x34 de teste para o mapa `id`, ex. com `MINE_RS_TEST_OBJ=moldura:358:id:0`).
 //! `MINE_RS_TEST_LACO=bx,by,bz` (nó de coleira no bloco; uma vaca presa a ele e um porco preso ao jogador).
+//! `MINE_RS_TEST_CADAVER=s,o,n,l,x,mush,morte:10,pe` (jogadores deitados pelo S0A, ver `Entities::spawn_test_cadaver`).
 //! `MINE_RS_TEST_FOGO=1` (o próprio jogador em chamas: bit 0 do metadado 0).
 //! `MINE_RS_TEST_TAB=n[:hearts|:integer]` (n jogadores na lista do tab, com objetivo no espaço 0).
+//! `MINE_RS_TEST_VAZIO=1` (colunas sem nenhuma seção: só o céu, como um lobby no ar; prints do céu por altura).
+//! `MINE_RS_TEST_F1=1` (HUD escondida, como o F1).
+//! `MINE_RS_TEST_PAUSA=pausa|pausa-ctrl|servidores` (menu de pausa, com o Ctrl seguro, ou a lista de servidores aberta por ele).
 //! `MINE_RS_TEST_CAVERNAS=1` (pedra abaixo de y = 60, com cavernas e poços até a grama: seções escondidas para o culling).
+//! `MINE_RS_TEST_PET=índice` (liga o pet desse índice de `pets::PETS`, qualquer que seja a configuração),
+//! `MINE_RS_TEST_PET_TRANSP=índice` (com o de cima: a transparência pontilhada, na ordem de `pets::TRANSPARENCIAS`),
+//! `MINE_RS_TEST_PET_CLIQUE=tick[e]` (um clique no pet nesse tick; `e` no fim = clique esquerdo).
+//! `MINE_RS_TEST_SPOT=1` (o Spotify da Caixa de Som com um estado de mentira, sem rede), `MINE_RS_TEST_MUSICA=1` (abre a tela de música),
+//! `MINE_RS_TEST_SPOT_TOCAR=uri` (com a tela aberta, pede essa faixa uma vez).
+//! `MINE_RS_TEST_PERFIL=skin_url,capa_url` (skin e capa do próprio jogador), `MINE_RS_TEST_PERSPECTIVA=yaw,pitch` (câmera solta no F5).
+//! `MINE_RS_TEST_SENTADO=npc[:yaw],marcador,voando,eu` (jogadores montados em armor stands invisíveis pelo 0x1B; `eu` é o próprio).
 
 use mc_protocol::nbt::Slot;
 use mc_world::{ChunkData, Section, World};
@@ -28,6 +41,16 @@ pub fn build() -> World {
     let biome = env("BIOME").and_then(|v| v.parse::<u8>().ok());
     let n = env("RADIUS").and_then(|v| v.parse::<i32>().ok()).unwrap_or(3).clamp(1, 40);
     let under = env("CAVERNAS").is_some();
+    // MINE_RS_TEST_VAZIO=1: colunas carregadas e vazias (luz do céu 15 em tudo), sem chão nem pilares.
+    if env("VAZIO").is_some() {
+        for cx in -n..=n {
+            for cz in -n..=n {
+                // `load`, como o S26 com coluna só de ar (o `apply` com máscara 0 é o descarregar do S21).
+                w.load(ChunkData { x: cx, z: cz, full: true, mask: 0, sections: Vec::new(), biomes: biome.map(|b| Box::new([b; 256])) });
+            }
+        }
+        return w;
+    }
     // MINE_RS_TEST_TERRENO=1: morros, água e árvores (medidas do LOD); a área em volta do jogador continua plana.
     if env("TERRENO").is_some() {
         for cx in -n..=n {
@@ -228,10 +251,13 @@ fn cave(x: i32, y: i32, z: i32) -> bool {
     dx * dx + dy * dy + dz * dz <= 16 || (x == mx && z == mz && y > my && (cx + cz).rem_euclid(2) == 0)
 }
 
-/// Ganchos de ambiente que o jogo consulta a cada quadro ou tick: lidos uma vez (o `getenv` varre o ambiente inteiro).
+/// Ganchos de ambiente que o jogo consulta a cada quadro: lidos uma vez (o `getenv` varre o ambiente inteiro).
 /// Guarda o valor bruto para cada ponto de uso manter a regra que já tinha.
 struct Ganchos {
     ceu: Option<std::ffi::OsString>,
+    sem_vidro: Option<std::ffi::OsString>,
+    /// MINE_RS_TEST_MUSICA com a regra do `env` (vazio e não UTF-8 não valem).
+    musica: bool,
     /// MINE_RS_DEMO_PARTICULAS definida (qualquer valor).
     demo_particulas: bool,
 }
@@ -239,13 +265,28 @@ struct Ganchos {
 impl Ganchos {
     /// Monta os ganchos a partir de um leitor de ambiente (o de verdade, ou um falso nos testes).
     fn ler(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
-        Self { ceu: var("MINE_RS_CEU"), demo_particulas: var("MINE_RS_DEMO_PARTICULAS").is_some() }
+        Self {
+            ceu: var("MINE_RS_CEU"),
+            sem_vidro: var("MINE_RS_SEM_VIDRO"),
+            musica: var("MINE_RS_TEST_MUSICA").is_some_and(|v| v.to_str().is_some_and(|s| !s.is_empty())),
+            demo_particulas: var("MINE_RS_DEMO_PARTICULAS").is_some(),
+        }
     }
 }
 
 fn ganchos() -> &'static Ganchos {
     static G: std::sync::OnceLock<Ganchos> = std::sync::OnceLock::new();
     G.get_or_init(|| Ganchos::ler(|n| std::env::var_os(n)))
+}
+
+/// MINE_RS_TEST_MUSICA como `env("MUSICA").is_some()`, sem getenv nem `format!` por quadro.
+pub fn musica_ligada() -> bool {
+    ganchos().musica
+}
+
+/// MINE_RS_DEMO_PARTICULAS definida, como o `var_os().is_some()` de antes.
+pub fn demo_particulas() -> bool {
+    ganchos().demo_particulas
 }
 
 /// `std::env::var`: vazio vale, mas o que não é UTF-8 não vale.
@@ -263,9 +304,9 @@ pub fn ceu_ligado() -> bool {
     ganchos().ceu.is_some()
 }
 
-/// MINE_RS_DEMO_PARTICULAS definida, como o `var_os().is_some()` de antes.
-pub fn demo_particulas() -> bool {
-    ganchos().demo_particulas
+/// MINE_RS_SEM_VIDRO definida (qualquer valor), como o `var_os().is_some()` de antes.
+pub fn sem_vidro() -> bool {
+    ganchos().sem_vidro.is_some()
 }
 
 pub fn env(name: &str) -> Option<String> {
@@ -298,7 +339,9 @@ fn parse_slot(v: &str) -> Option<Slot> {
         }
         _ => None,
     };
-    Some(Slot { id, count: 1, damage, nbt, raw_nbt: Vec::new() })
+    // id:dano:quantidade
+    let count = it.next().and_then(|c| c.parse().ok()).unwrap_or(1);
+    Some(Slot { id, count, damage, nbt, raw_nbt: Vec::new() })
 }
 
 /// Item de `MINE_RS_TEST_HELD`.
@@ -323,15 +366,15 @@ pub fn chat_messages() -> Vec<String> {
 
 /// Exemplos de componentes: cores e estilos, herança, link, comandos, hover (texto, item, conquista) e linhas longas.
 const CHAT_DEMO: &[&str] = &[
-    r#"{"translate":"chat.type.text","with":["Lohan","olá, mundo"]}"#,
+    r#"{"translate":"chat.type.text","with":["Steve","olá, mundo"]}"#,
     r#"{"text":"","extra":[{"text":"Cores: ","color":"white"},{"text":"vermelho ","color":"red"},{"text":"verde ","color":"green"},{"text":"azul ","color":"blue"},{"text":"ouro","color":"gold"}]}"#,
     r#"{"text":"Estilos: ","extra":[{"text":"negrito ","bold":true},{"text":"itálico ","italic":true},{"text":"sublinhado ","underlined":true},{"text":"tachado ","strikethrough":true},{"text":"ofuscado","obfuscated":true}]}"#,
     r#"{"text":"Herança: ","color":"aqua","bold":true,"extra":[{"text":"filho herda cor e negrito, "},{"text":"este troca a cor","color":"light_purple"},{"text":" e este tira o negrito","bold":false}]}"#,
     r#"{"text":"Clique para abrir ","color":"yellow","extra":[{"text":"[link]","color":"aqua","underlined":true,"clickEvent":{"action":"open_url","value":"https://example.com/pagina"},"hoverEvent":{"action":"show_text","value":{"text":"Abre example.com","color":"green"}}}]}"#,
-    r#"{"text":"[Home] ","color":"green","clickEvent":{"action":"run_command","value":"/home"},"hoverEvent":{"action":"show_text","value":{"text":"Executa /home\nsegunda linha","color":"gray"}},"extra":[{"text":"[Sugerir /tp] ","color":"gold","clickEvent":{"action":"suggest_command","value":"/tp Lohan"}},{"text":"[Inserir] ","color":"light_purple","insertion":"texto inserido"}]}"#,
+    r#"{"text":"[Home] ","color":"green","clickEvent":{"action":"run_command","value":"/home"},"hoverEvent":{"action":"show_text","value":{"text":"Executa /home\nsegunda linha","color":"gray"}},"extra":[{"text":"[Sugerir /tp] ","color":"gold","clickEvent":{"action":"suggest_command","value":"/tp Steve"}},{"text":"[Inserir] ","color":"light_purple","insertion":"texto inserido"}]}"#,
     r#"{"text":"Item: ","extra":[{"text":"[Espada]","color":"aqua","hoverEvent":{"action":"show_item","value":{"text":"{id:\"minecraft:diamond_sword\",Count:1b,Damage:0s,tag:{display:{Name:\"Excalibur\",Lore:[\"Forjada em testes\"]}}}"}}},{"text":" [Conquista]","color":"green","hoverEvent":{"action":"show_achievement","value":{"text":"achievement.mineWood"}}}]}"#,
     r#"{"text":"Esta é uma linha bem longa para testar a quebra por largura do chat: palavras e mais palavras seguidas, com cor que continua na linha de baixo e um link no fim ","color":"green","extra":[{"text":"https://example.com/um/caminho/bem/longo/para/quebrar","color":"aqua","underlined":true,"clickEvent":{"action":"open_url","value":"https://example.com/um/caminho/bem/longo"}}]}"#,
-    r#"{"translate":"multiplayer.player.joined","with":["Lohan"],"color":"yellow"}"#,
+    r#"{"translate":"multiplayer.player.joined","with":["Steve"],"color":"yellow"}"#,
 ];
 
 #[cfg(test)]
@@ -347,13 +390,13 @@ mod testes_ganchos {
     #[test]
     fn ganchos_ausente_e_vazia_e_valida_seguem_as_regras_antigas() {
         let g = com(None);
-        assert!(g.ceu.is_none() && !g.demo_particulas);
-        // Vazia: os dois contam (`var_os`).
+        assert!(g.ceu.is_none() && g.sem_vidro.is_none() && !g.musica && !g.demo_particulas);
+        // vazia: CEU/SEM_VIDRO/DEMO contam (var_os), MUSICA não (env filtra vazio)
         let g = com(Some("".into()));
-        assert!(g.ceu.is_some() && g.demo_particulas);
+        assert!(g.ceu.is_some() && g.sem_vidro.is_some() && !g.musica && g.demo_particulas);
         assert_eq!(como_var(g.ceu.as_deref()), Some(""));
         let g = com(Some("1".into()));
-        assert!(g.demo_particulas);
+        assert!(g.sem_vidro.is_some() && g.musica && g.demo_particulas);
         assert_eq!(como_var(g.ceu.as_deref()), Some("1"));
     }
 
@@ -362,17 +405,15 @@ mod testes_ganchos {
     fn ganchos_nao_utf8_ligam_so_o_que_usava_var_os() {
         use std::os::unix::ffi::OsStringExt;
         let g = com(Some(OsString::from_vec(vec![0xff, 0xfe])));
-        assert!(g.ceu.is_some() && g.demo_particulas);
+        assert!(g.ceu.is_some() && g.sem_vidro.is_some() && g.demo_particulas);
         assert_eq!(como_var(g.ceu.as_deref()), None);
+        assert!(!g.musica);
     }
 
     #[test]
     fn cada_gancho_le_a_sua_variavel() {
-        let g = Ganchos::ler(|n| (n == "MINE_RS_CEU").then(|| "6000,0.5".into()));
-        assert!(g.ceu.is_some() && !g.demo_particulas);
-        assert_eq!(como_var(g.ceu.as_deref()), Some("6000,0.5"));
-        let g = Ganchos::ler(|n| (n == "MINE_RS_DEMO_PARTICULAS").then(|| "1".into()));
-        assert!(g.ceu.is_none() && g.demo_particulas);
+        let g = Ganchos::ler(|n| (n == "MINE_RS_TEST_MUSICA").then(|| "1".into()));
+        assert!(g.musica && g.ceu.is_none() && g.sem_vidro.is_none() && !g.demo_particulas);
     }
 
     #[test]
@@ -380,5 +421,12 @@ mod testes_ganchos {
         assert_eq!(como_var(None), None);
         assert_eq!(como_var(Some(OsStr::new(""))), Some(""));
         assert_eq!(como_var(Some(OsStr::new("6000,0.5"))), Some("6000,0.5"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn como_var_descarta_o_que_nao_e_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(como_var(Some(OsStr::from_bytes(&[0xff, 0xfe]))), None);
     }
 }

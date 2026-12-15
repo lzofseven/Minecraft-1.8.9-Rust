@@ -70,7 +70,11 @@ fn raw_tile(jar: &mut Jar, name: &str, tile: u32) -> Option<RgbaImage> {
     if let Some(spec) = name.strip_prefix('@') {
         return virtual_tile(jar, spec, tile);
     }
-    let img = jar.texture(&format!("blocks/{name}"))?;
+    let img = if name.starts_with("assets/") {
+        jar.png(name)?
+    } else {
+        jar.texture(&format!("blocks/{name}"))?
+    };
     let w = img.width().max(1);
     if img.height() > w {
         return Some(image::imageops::crop_imm(&img, 0, 0, w, w).to_image());
@@ -103,6 +107,7 @@ pub fn tile_size_for(jar: &mut Jar, names: &[String]) -> u32 {
         .filter_map(|n| match n.strip_prefix('@') {
             // Textura virtual: os recortes são em 64 px de largura; cada px vale largura/64 do pacote.
             Some(spec) => spec.rsplit_once(':').and_then(|(p, _)| jar.texture(p)).map(|i| (i.width() / 4).max(1)),
+            None if n.starts_with("assets/") => jar.png(n).map(|i| i.width()),
             None => jar.texture(&format!("blocks/{n}")).map(|i| i.width()),
         })
         .max()

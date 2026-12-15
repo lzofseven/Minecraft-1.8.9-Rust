@@ -38,8 +38,14 @@ pub enum Screen {
     DownloadTerrain,
     /// Conta: login Microsoft ou um nick offline (sem launcher, o jogo pede na primeira vez).
     Login,
+    /// `ConfigScreen` do LzTweaks (RSHIFT): desenhada e tratada pelo `lzmenu` no jogo.
+    LzModules,
+    /// Busca de jogador do Mush Overlay: desenhada e tratada pelo `mush_busca` (dentro do painel do overlay).
+    MushBusca,
     /// Chave do título (`connect.failed`/`disconnect.lost`) e o motivo.
     Disconnected(String, String),
+    /// Entrar de novo na conta Microsoft sem fechar o jogo (`sessao::entrar_de_novo`): aviso, código e link.
+    Relogin { aviso: String, codigo: String, url: String },
     Pause,
     Options,
     Video,
@@ -50,6 +56,7 @@ pub enum Screen {
     Language,
     /// `GuiScreenResourcePacks`.
     ResourcePacks,
+    PackProfiles,
     /// `GuiYesNo` de pacote incompatível: id da entrada e se é mais novo que o jogo.
     PackConfirm(String, bool),
     /// `GuiYesNo` do pacote do servidor: URL e hash do S48.
@@ -65,6 +72,8 @@ pub enum Screen {
 }
 
 pub enum Action {
+    LoginMicrosoft,
+    LoginOffline(String),
     Join(String),
     Resume,
     Disconnect,
@@ -79,9 +88,12 @@ pub enum Action {
     Respawn,
     /// Sair do servidor para o menu principal (tela de morte).
     ToTitle,
-    /// Tela de conta: login Microsoft pelo código de dispositivo, ou jogar offline com o nick.
-    LoginMicrosoft,
-    LoginOffline(String),
+    /// Tela de erro: conectar de novo ao último servidor.
+    Reconnect,
+    /// Tela de erro: entrar de novo na conta Microsoft (código de dispositivo) e voltar ao servidor.
+    Relogin,
+    /// Desistiu do login de novo.
+    CancelRelogin,
 }
 
 pub struct Status {
@@ -142,6 +154,14 @@ pub struct Menu {
     pub language_changed: bool,
     /// Estado da tela de pacotes de recursos, enquanto aberta.
     pub packs: Option<PackScreen>,
+    /// Sessão Microsoft do jogo, para o botão "Capa OptiFine..." (`None` offline: o botão não faz nada).
+    pub session: Option<crate::auth::Session>,
+    /// "Recarregar capa" clicado: o jogo esquece a capa OptiFine do jogador e baixa de novo.
+    pub reload_cape: bool,
+    /// Último servidor em que o jogo tentou entrar: a tela de erro oferece "Reconectar".
+    pub servidor: String,
+    pack_profiles: [Option<Vec<String>>; 3],
+    pack_profile_error: Option<String>,
     /// `GuiScreenWorking`: (título, mensagem, progresso %).
     pub working: (String, String, i32),
     /// Jogador local morto (`thePlayer.getHealth() <= 0`): `displayGuiScreen(null)` vira `GuiGameOver`.
@@ -172,6 +192,45 @@ pub struct Menu {
     /// Conta em uso (nick) e as linhas de aviso da tela de conta (o código do login Microsoft, erros).
     pub account: String,
     pub login_status: Vec<String>,
+    /// Ctrl seguro agora (`GuiScreen.isCtrlKeyDown`); o jogo atualiza a cada quadro.
+    pub ctrl: bool,
+    /// Módulo "Sair com Ctrl": o Desconectar do menu de pausa só funciona com Ctrl segurado (evita clique errado).
+    pub sair_com_ctrl: bool,
+}
+
+/// Opção do módulo "Sair com Ctrl" no lztweaks.cfg (categoria, chave, padrão).
+pub const SAIR_CTRL_CFG: (&str, &str, bool) = ("mod_sairctrl", "enabled", true);
+const SAIR_COM_CTRL_PADRAO: bool = SAIR_CTRL_CFG.2;
+
+/// Id do botão de lista de servidores do menu de pausa (como o "Server List" do Lunar).
+const PAUSA_SERVIDORES: i32 = 20;
+/// Medidas da tela de login de novo (título, linhas do aviso, código em dobro, respiros).
+const RELOGIN_TITULO: i32 = 20;
+const RELOGIN_LINHA: i32 = 11;
+const RELOGIN_CODIGO: i32 = 18;
+const RELOGIN_RESPIRO: i32 = 10;
+
+/// O aviso em passos (`\n`) e cada passo quebrado na largura.
+fn relogin_linhas(ui: &mut UiBatch, aviso: &str, w: i32) -> Vec<String> {
+    aviso.split('\n').flat_map(|p| gui::wrap(ui, p, (w - 50).min(320))).collect()
+}
+
+/// Topo do bloco e y do primeiro botão, com o bloco centrado na tela.
+fn relogin_layout(ui: &mut UiBatch, aviso: &str, w: i32, h: i32) -> (i32, i32) {
+    let n = relogin_linhas(ui, aviso, w).len() as i32;
+    let bloco = RELOGIN_TITULO + n * RELOGIN_LINHA + RELOGIN_RESPIRO + RELOGIN_CODIGO + RELOGIN_RESPIRO + 9 + 14;
+    let topo = (h - bloco - 44) / 2;
+    (topo.max(8), topo.max(8) + bloco)
+}
+
+/// Ids dos botões da tela de erro e da de login de novo.
+const ERRO_RECONECTAR: i32 = 1;
+const ERRO_ENTRAR: i32 = 2;
+const RELOGIN_LINK: i32 = 1;
+
+/// O Desconectar do menu de pausa pode sair agora?
+fn pode_desconectar(sair_com_ctrl: bool, ctrl: bool) -> bool {
+    !sair_com_ctrl || ctrl
 }
 
 fn b64(s: &str) -> Option<Vec<u8>> {
@@ -307,6 +366,8 @@ impl Menu {
     pub fn new(screen: Screen, settings: Settings, servers_path: PathBuf) -> Self {
         let (ping_tx, ping_rx) = mpsc::channel();
         let servers = load_servers(&servers_path);
+        let pack_profiles = settings.extra.iter().find(|(k, _)| k == "lzPackProfiles")
+            .and_then(|(_, value)| serde_json::from_str(value).ok()).unwrap_or_default();
         let mut m = Menu {
             screen,
             stack: Vec::new(),
@@ -320,6 +381,11 @@ impl Menu {
             sounds: Vec::new(),
             language_changed: false,
             packs: None,
+            session: None,
+            reload_cape: false,
+            servidor: String::new(),
+            pack_profiles,
+            pack_profile_error: None,
             working: (String::new(), String::new(), 0),
             dead: false,
             hardcore: false,
@@ -343,6 +409,8 @@ impl Menu {
             ping_rx,
             account: String::new(),
             login_status: Vec::new(),
+            ctrl: false,
+            sair_com_ctrl: SAIR_COM_CTRL_PADRAO,
         };
         if m.screen == Screen::ServerList {
             m.stack.push(Screen::MainMenu);
@@ -443,6 +511,11 @@ impl Menu {
         self.open(Screen::ResourcePacks);
     }
 
+    /// Refaz os botões da tela atual (uma opção que muda o rótulo deles mudou).
+    pub fn reinit(&mut self) {
+        self.inited = None;
+    }
+
     /// Volta para a tela-mãe.
     fn back(&mut self) {
         self.screen = self.stack.pop().unwrap_or(if self.in_game { Screen::None } else { Screen::MainMenu });
@@ -457,7 +530,7 @@ impl Menu {
         self.stack.clear();
         match &s {
             Screen::ServerList | Screen::Connecting(_) => self.stack.push(Screen::MainMenu),
-            Screen::Disconnected(..) => self.stack.extend([Screen::MainMenu, Screen::ServerList]),
+            Screen::Disconnected(..) | Screen::Relogin { .. } => self.stack.extend([Screen::MainMenu, Screen::ServerList]),
             _ => {}
         }
         if s == Screen::ServerList {
@@ -482,6 +555,17 @@ impl Menu {
     /// `displayGuiScreen(null)`: volta ao jogo ou, sem mundo, ao menu principal.
     fn close(&mut self) -> Option<Action> {
         self.settings.save();
+        // Lista de servidores aberta pelo menu de pausa: o Esc volta um passo (até a pausa) em vez de fechar tudo.
+        if self.in_game
+            && self.stack.contains(&Screen::Pause)
+            && matches!(self.screen, Screen::ServerList | Screen::AddServer(_) | Screen::DirectConnect | Screen::ConfirmDelete(_))
+        {
+            if matches!(self.screen, Screen::AddServer(_)) {
+                self.draft = None;
+            }
+            self.back();
+            return None;
+        }
         if self.in_game && self.dead {
             // Minecraft.displayGuiScreen: null com o jogador morto abre o GuiGameOver.
             self.show(Screen::GameOver);
@@ -518,7 +602,6 @@ impl Menu {
                 let j = h / 4 + 48;
                 b.push(Button::new(1, w / 2 - 100, j, tr("menu.singleplayer")).disabled());
                 b.push(Button::new(2, w / 2 - 100, j + 24, tr("menu.multiplayer")));
-                // No lugar do Realms (desativado na 1.8.9 sem conta): a conta do jogador.
                 b.push(Button::new(14, w / 2 - 100, j + 48, "Conta"));
                 b.push(Button::sized(0, w / 2 - 100, j + 72 + 12, 98, 20, tr("menu.options")));
                 b.push(Button::sized(4, w / 2 + 2, j + 72 + 12, 98, 20, tr("menu.quit")));
@@ -597,12 +680,35 @@ impl Menu {
             Screen::Disconnected(_, reason) => {
                 let lines = gui::wrap(ui, &reason, w - 50);
                 let th = lines.len() as i32 * 9;
-                b.push(Button::new(0, w / 2 - 100, h / 2 + th / 2 + 9, tr("gui.toMenu")));
+                // Sessão que não renovou sozinha: o caminho mais curto primeiro, sem fechar o jogo.
+                let mut y = h / 2 + th / 2 + 9;
+                if crate::sessao::precisa_entrar() && self.session.as_ref().is_some_and(|s| s.source.is_some()) {
+                    b.push(Button::new(ERRO_ENTRAR, w / 2 - 100, y, "Entrar de novo na conta"));
+                    y += 24;
+                }
+                // Com a sessão revogada, reconectar só falharia de novo: o único caminho é entrar de novo.
+                if !self.servidor.is_empty() && !b.iter().any(|x| x.id == ERRO_ENTRAR) {
+                    b.push(Button::new(ERRO_RECONECTAR, w / 2 - 100, y, "Reconectar"));
+                    y += 24;
+                }
+                b.push(Button::new(0, w / 2 - 100, y, tr("gui.toMenu")));
+            }
+            Screen::Relogin { aviso, url, .. } => {
+                let (_, y) = relogin_layout(ui, &aviso, w, h);
+                if !url.is_empty() {
+                    b.push(Button::new(RELOGIN_LINK, w / 2 - 100, y, "Abrir o link de novo"));
+                }
+                b.push(Button::new(0, w / 2 - 100, y + 24, tr("gui.cancel")));
             }
             Screen::Pause => {
                 // GuiIngameMenu (1.8.9 sem Forge), i = -16.
                 let i = -16;
-                b.push(Button::new(1, w / 2 - 100, h / 4 + 120 + i, tr("menu.disconnect")));
+                let sair = if self.sair_com_ctrl { format!("{} (Ctrl)", tr("menu.disconnect")) } else { tr("menu.disconnect") };
+                let mut desconectar = Button::new(1, w / 2 - 100, h / 4 + 120 + i, sair);
+                desconectar.enabled = pode_desconectar(self.sair_com_ctrl, self.ctrl);
+                b.push(desconectar);
+                // No vão do botão de mods do Forge: a lista de servidores sem sair de onde está.
+                b.push(Button::new(PAUSA_SERVIDORES, w / 2 - 100, h / 4 + 72 + i, "Lista de servidores"));
                 b.push(Button::new(4, w / 2 - 100, h / 4 + 24 + i, tr("menu.returnToGame")));
                 b.push(Button::sized(0, w / 2 - 100, h / 4 + 96 + i, 98, 20, tr("menu.options")));
                 b.push(Button::sized(7, w / 2 + 2, h / 4 + 96 + i, 98, 20, tr("menu.shareToLan")).disabled());
@@ -734,15 +840,29 @@ impl Menu {
                 if n % 2 == 1 {
                     n += 1;
                 }
+                // OptiFine (GuiCustomizeSkin): botão 210 "OptiFine Cape..." na linha antes do Concluído.
+                b.push(Button::sized(210, w / 2 - 155, h / 6 + 24 * (n >> 1), 150, 20, "Capa OptiFine..."));
+                b.push(Button::sized(211, w / 2 + 5, h / 6 + 24 * (n >> 1), 150, 20, "Recarregar capa"));
+                n += 2;
                 b.push(Button::new(200, w / 2 - 100, h / 6 + 24 * (n >> 1), tr("gui.done")));
             }
             Screen::ResourcePacks => {
                 // GuiScreenResourcePacks.initGui: abrir pasta (2) e concluído (1), GuiOptionButton de 150.
                 b.push(Button::sized(2, w / 2 - 154, h - 48, 150, 20, tr("resourcePack.openFolder")));
                 b.push(Button::sized(1, w / 2 + 4, h - 48, 150, 20, tr("gui.done")));
+                b.push(Button::sized(3, w / 2 + 4, h - 25, 150, 20, "Perfis de pacotes"));
                 if let Some(p) = &mut self.packs {
                     p.layout(w, h);
                 }
+            }
+            Screen::PackProfiles => {
+                for (i, profile) in self.pack_profiles.iter().enumerate() {
+                    let y = h / 2 - 44 + i as i32 * 24;
+                    let load = Button::sized(10 + i as i32, w / 2 - 102, y, 100, 20, format!("Carregar {}", i + 1));
+                    b.push(if profile.is_some() { load } else { load.disabled() });
+                    b.push(Button::sized(20 + i as i32, w / 2 + 2, y, 100, 20, format!("Salvar no {}", i + 1)));
+                }
+                b.push(Button::new(1, w / 2 - 100, h - 32, tr("gui.back")));
             }
             Screen::PackConfirm(..) => {
                 // GuiYesNo: botões gui.yes / gui.no.
@@ -759,7 +879,7 @@ impl Menu {
                 b.push(Button::sized(0, w / 2 - 155, h / 6 + 96, 150, 20, tr("gui.yes")));
                 b.push(Button::sized(1, w / 2 - 155 + 160, h / 6 + 96, 150, 20, tr("gui.no")));
             }
-            Screen::Working | Screen::DownloadTerrain => {}
+            Screen::Working | Screen::DownloadTerrain | Screen::LzModules | Screen::MushBusca => {}
             Screen::GameOver => {
                 if self.hardcore {
                     // Sem servidor integrado: sempre "Sair do servidor".
@@ -880,9 +1000,29 @@ impl Menu {
                 centered(ui, &tr("connect.connecting"), w / 2, h / 2 - 50, 0xFFFFFF);
             }
             // drawBackground(0): sempre a terra, mesmo com o mundo carregado.
+            Screen::LzModules | Screen::MushBusca => {}
             Screen::DownloadTerrain => {
                 gui::default_background(ui, w, h, false);
                 centered(ui, &tr("multiplayer.downloadingTerrain"), w / 2, h / 2 - 50, 0xFFFFFF);
+            }
+            Screen::Relogin { aviso, codigo, .. } => {
+                gui::default_background(ui, w, h, in_game);
+                let (mut y, _) = relogin_layout(ui, &aviso, w, h);
+                centered(ui, "Entrar de novo na conta", w / 2, y, 0xFFFFFF);
+                y += RELOGIN_TITULO;
+                for l in relogin_linhas(ui, &aviso, w) {
+                    centered(ui, &l, w / 2, y, 0xE0E0E0);
+                    y += RELOGIN_LINHA;
+                }
+                y += RELOGIN_RESPIRO;
+                if !codigo.is_empty() {
+                    // O código é o dado que importa: em dobro e amarelo (também já vai copiado).
+                    let k = 2.0;
+                    let cw = gui::width(ui, &codigo) as f32 * k;
+                    ui.text_scaled(w as f32 / 2.0 - cw / 2.0, y as f32, &codigo, 0xFFFF55, true, k);
+                    y += RELOGIN_CODIGO + RELOGIN_RESPIRO;
+                    centered(ui, "Esperando você confirmar no navegador...", w / 2, y, 0x808080);
+                }
             }
             Screen::Disconnected(title, reason) => {
                 gui::default_background(ui, w, h, in_game);
@@ -898,6 +1038,11 @@ impl Menu {
             Screen::Pause => {
                 gui::default_background(ui, w, h, in_game);
                 centered(ui, &tr("menu.game"), w / 2, 40, 0xFFFFFF);
+                // O Desconectar acende enquanto o Ctrl está seguro.
+                let pode = pode_desconectar(self.sair_com_ctrl, self.ctrl);
+                for b in self.buttons.iter_mut().filter(|b| b.id == 1) {
+                    b.enabled = pode;
+                }
             }
             Screen::Options => {
                 gui::default_background(ui, w, h, in_game);
@@ -948,6 +1093,15 @@ impl Menu {
                 }
                 centered(ui, &tr("resourcePack.title"), w / 2, 16, 0xFFFFFF);
                 centered(ui, &tr("resourcePack.folderInfo"), w / 2 - 77, h - 26, 0x808080);
+            }
+            Screen::PackProfiles => {
+                gui::default_background(ui, w, h, in_game);
+                centered(ui, "Perfis de pacotes", w / 2, h / 2 - 69, 0xFFFFFF);
+                if let Some(error) = &self.pack_profile_error {
+                    for (line, text) in gui::wrap(ui, error, w - 20).into_iter().take(2).enumerate() {
+                        centered(ui, &text, w / 2, h / 2 + 33 + 10 * line as i32, 0xFFAAAA);
+                    }
+                }
             }
             Screen::PackConfirm(_, newer) => {
                 gui::default_background(ui, w, h, in_game);
@@ -1565,6 +1719,10 @@ impl Menu {
             }
             Screen::ResourcePacks => match id {
                 2 => open_folder(&mc_render::resources::resourcepacks_dir()),
+                3 => {
+                    self.pack_profile_error = None;
+                    self.open(Screen::PackProfiles);
+                }
                 1 => {
                     let mut reload = false;
                     if let Some(p) = self.packs.take() {
@@ -1581,6 +1739,30 @@ impl Menu {
                     self.back();
                     if reload {
                         return Some(Action::ReloadResources);
+                    }
+                }
+                _ => {}
+            },
+            Screen::PackProfiles => match id {
+                1 => self.back(),
+                10..=12 => {
+                    if let (Some(packs), Some(names)) = (&mut self.packs, &self.pack_profiles[(id - 10) as usize]) {
+                        match packs.apply_profile(names) {
+                            Ok(()) => self.back(),
+                            Err(missing) => self.pack_profile_error = Some(format!("Pacote não encontrado: {missing}")),
+                        }
+                    }
+                }
+                20..=22 => {
+                    if let Some(packs) = &self.packs {
+                        self.pack_profiles[(id - 20) as usize] = Some(packs.chosen().into_iter().map(|e| e.name).collect());
+                        if let Ok(value) = serde_json::to_string(&self.pack_profiles) {
+                            self.settings.extra.retain(|(k, _)| k != "lzPackProfiles");
+                            self.settings.extra.push(("lzPackProfiles".into(), value));
+                            self.settings.save();
+                            self.pack_profile_error = None;
+                            self.inited = None;
+                        }
                     }
                 }
                 _ => {}
@@ -1607,7 +1789,7 @@ impl Menu {
                 self.show(Screen::ServerList);
                 return Some(Action::Disconnect);
             }
-            Screen::Working | Screen::DownloadTerrain => {}
+            Screen::Working | Screen::DownloadTerrain | Screen::LzModules | Screen::MushBusca => {}
             Screen::GameOver => match id {
                 0 => {
                     // respawnPlayer + displayGuiScreen(null): ainda morto, a tela reabre até o S07.
@@ -1625,12 +1807,32 @@ impl Menu {
                 self.show(Screen::GameOver);
                 return Some(Action::Respawn);
             }
-            Screen::Disconnected(..) => {
-                self.show(Screen::ServerList);
-            }
+            Screen::Disconnected(..) => match id {
+                ERRO_RECONECTAR => return Some(Action::Reconnect),
+                ERRO_ENTRAR => return Some(Action::Relogin),
+                _ => self.show(Screen::ServerList),
+            },
+            Screen::Relogin { url, .. } => match id {
+                RELOGIN_LINK => {
+                    if !crate::desktop::open_url(&url) {
+                        eprintln!("sessão: não consegui abrir o navegador");
+                    }
+                }
+                _ => {
+                    self.show(Screen::ServerList);
+                    return Some(Action::CancelRelogin);
+                }
+            },
             Screen::Pause => match id {
                 0 => self.open(Screen::Options),
-                1 => return Some(Action::Disconnect),
+                1 if pode_desconectar(self.sair_com_ctrl, self.ctrl) => return Some(Action::Disconnect),
+                PAUSA_SERVIDORES => {
+                    // Como o "Server List" do Lunar: a lista abre por cima do jogo (Voltar volta à pausa) e entrar
+                    // num servidor sai do atual pelo caminho normal (`join` -> `leave`).
+                    self.open(Screen::ServerList);
+                    self.list.selected = -1;
+                    self.refresh();
+                }
                 4 => {
                     self.stack.clear();
                     self.screen = Screen::None;
@@ -1661,6 +1863,12 @@ impl Menu {
                 if id == 200 && kind == Kind::Plain {
                     self.settings.save();
                     self.back();
+                } else if id == 210 && kind == Kind::Plain && self.screen == Screen::Skin {
+                    if let Some(s) = self.session.clone() {
+                        std::thread::spawn(move || open_cape_editor(&s));
+                    }
+                } else if id == 211 && kind == Kind::Plain && self.screen == Screen::Skin {
+                    self.reload_cape = true;
                 } else if let Kind::Part(p) = kind {
                     self.settings.model_parts ^= 1 << p;
                     self.settings.save();
@@ -1823,7 +2031,7 @@ impl Menu {
                 }
             }
             // GuiMainMenu, GuiConnecting e GuiGameOver ignoram o Esc.
-            Screen::MainMenu | Screen::Connecting(_) | Screen::DownloadTerrain | Screen::None | Screen::ServerPack(..) | Screen::Working | Screen::GameOver => None,
+            Screen::MainMenu | Screen::Connecting(_) | Screen::DownloadTerrain | Screen::LzModules | Screen::MushBusca | Screen::None | Screen::ServerPack(..) | Screen::Working | Screen::GameOver | Screen::Relogin { .. } => None,
             _ => {
                 if code == KeyCode::Escape {
                     self.close()
@@ -1832,6 +2040,29 @@ impl Menu {
                 }
             }
         }
+    }
+}
+
+/// Id aleatório do join, como o OptiFine: `BigInteger(128, r1).xor(BigInteger(128, r2)).toString(16)`.
+fn cape_server_id() -> String {
+    format!("{:x}", rand::random::<u128>())
+}
+
+/// URL do editor de capa (`GuiScreenCapeOF`): perfil sem hífens, nome e o id do join.
+fn cape_editor_url(s: &crate::auth::Session, server_id: &str) -> String {
+    format!("https://optifine.net/capeChange?u={}&n={}&s={}", s.uuid.replace('-', ""), s.name, server_id)
+}
+
+/// "Capa OptiFine...": registra o join na Mojang (o site confere por ele) e abre o editor no navegador.
+fn open_cape_editor(s: &crate::auth::Session) {
+    let id = cape_server_id();
+    match crate::auth::session_join(s, &id) {
+        Ok(()) => {
+            if !crate::desktop::open_url(&cape_editor_url(s, &id)) {
+                eprintln!("capa OptiFine: não consegui abrir o navegador");
+            }
+        }
+        Err(e) => eprintln!("capa OptiFine: {e}"),
     }
 }
 
@@ -1941,6 +2172,90 @@ mod tests {
         m.buttons.iter().map(|b| (b.id, b.x, b.y, b.w, b.h)).collect()
     }
 
+    fn pausa(sair_com_ctrl: bool) -> (Menu, UiBatch) {
+        let mut ui = UiBatch::new(mc_render::ui::Font::empty());
+        let mut m = Menu::new(Screen::MainMenu, Settings::default(), PathBuf::from("/nonexistent/servers.dat"));
+        m.in_game = true;
+        m.sair_com_ctrl = sair_com_ctrl;
+        m.show(Screen::Pause);
+        m.draw(&mut ui, 427.0, 240.0);
+        (m, ui)
+    }
+
+    /// Clica no meio do botão `id` da tela atual.
+    fn clicar(m: &mut Menu, ui: &mut UiBatch, id: i32) -> Option<Action> {
+        let b = m.buttons.iter().find(|b| b.id == id).cloned().expect("botão");
+        m.mouse = ((b.x + b.w / 2) as f32, (b.y + b.h / 2) as f32);
+        let a = m.mouse_down(ui, 0);
+        m.mouse_up();
+        a
+    }
+
+    #[test]
+    fn desconectar_com_sair_com_ctrl_so_sai_segurando_ctrl() {
+        let (mut m, mut ui) = pausa(true);
+        let sair = m.buttons.iter().find(|b| b.id == 1).unwrap();
+        assert!(sair.text.ends_with("(Ctrl)"), "rótulo avisa do Ctrl: {}", sair.text);
+        assert!(!sair.enabled, "apagado sem Ctrl");
+        assert!(clicar(&mut m, &mut ui, 1).is_none(), "clique sem Ctrl não sai");
+        assert_eq!(m.screen, Screen::Pause);
+
+        m.ctrl = true;
+        m.draw(&mut ui, 427.0, 240.0);
+        assert!(m.buttons.iter().find(|b| b.id == 1).unwrap().enabled, "acende com Ctrl");
+        assert!(matches!(clicar(&mut m, &mut ui, 1), Some(Action::Disconnect)));
+    }
+
+    #[test]
+    fn desconectar_sem_a_opcao_sai_no_clique_normal() {
+        let (mut m, mut ui) = pausa(false);
+        let sair = m.buttons.iter().find(|b| b.id == 1).unwrap();
+        assert!(!sair.text.contains("Ctrl") && sair.enabled);
+        assert!(matches!(clicar(&mut m, &mut ui, 1), Some(Action::Disconnect)));
+    }
+
+    #[test]
+    fn lista_de_servidores_da_pausa_volta_para_a_pausa_sem_desconectar() {
+        let (mut m, mut ui) = pausa(true);
+        assert!(clicar(&mut m, &mut ui, PAUSA_SERVIDORES).is_none(), "abrir a lista não sai do servidor");
+        assert_eq!(m.screen, Screen::ServerList);
+        assert!(m.in_game);
+        m.draw(&mut ui, 427.0, 240.0);
+        // Botão 0 da lista = Cancelar/Voltar.
+        assert!(clicar(&mut m, &mut ui, 0).is_none());
+        assert_eq!(m.screen, Screen::Pause, "Voltar cai de novo no menu de pausa");
+    }
+
+    #[test]
+    fn esc_na_lista_aberta_pela_pausa_volta_um_passo() {
+        let (mut m, mut ui) = pausa(true);
+        clicar(&mut m, &mut ui, PAUSA_SERVIDORES);
+        m.draw(&mut ui, 427.0, 240.0);
+        clicar(&mut m, &mut ui, 3); // Adicionar servidor
+        assert_eq!(m.screen, Screen::AddServer(None));
+        assert!(m.key(&mut ui, KeyCode::Escape, None, false, false).is_none());
+        assert_eq!(m.screen, Screen::ServerList, "Esc no Adicionar volta à lista");
+        assert!(m.key(&mut ui, KeyCode::Escape, None, false, false).is_none());
+        assert_eq!(m.screen, Screen::Pause, "Esc na lista volta à pausa");
+        // Na pausa o Esc continua voltando ao jogo, como no jogo original.
+        assert!(matches!(m.key(&mut ui, KeyCode::Escape, None, false, false), Some(Action::Resume)));
+    }
+
+    #[test]
+    fn entrar_num_servidor_pela_lista_da_pausa_pede_o_join() {
+        let (mut m, mut ui) = pausa(true);
+        m.servers.push(ServerEntry::new("Teste".into(), "exemplo.invalid".into()));
+        clicar(&mut m, &mut ui, PAUSA_SERVIDORES);
+        m.draw(&mut ui, 427.0, 240.0);
+        m.list.selected = 0;
+        m.inited = None;
+        m.draw(&mut ui, 427.0, 240.0);
+        match clicar(&mut m, &mut ui, 1) {
+            Some(Action::Join(ip)) => assert_eq!(ip, "exemplo.invalid"),
+            _ => panic!("esperava Join"),
+        }
+    }
+
     #[test]
     fn button_layouts_match_java() {
         // 1280x720 na escala automática 3 → 427x240.
@@ -1950,6 +2265,7 @@ mod tests {
             pause,
             vec![
                 (1, w / 2 - 100, h / 4 + 104, 200, 20),
+                (PAUSA_SERVIDORES, w / 2 - 100, h / 4 + 56, 200, 20),
                 (4, w / 2 - 100, h / 4 + 8, 200, 20),
                 (0, w / 2 - 100, h / 4 + 80, 98, 20),
                 (7, w / 2 + 2, h / 4 + 80, 98, 20),
@@ -1988,9 +2304,11 @@ mod tests {
         assert_eq!(sounds[2], (2, w / 2 + 5, h / 6 + 12, 150, 20));
         assert_eq!(sounds.last().unwrap(), &(200, w / 2 - 100, h / 6 + 168, 200, 20));
         let skin = layout(Screen::Skin, false, w, h);
-        assert_eq!(skin.len(), 8);
+        assert_eq!(skin.len(), 10);
         assert_eq!(skin[6], (6, w / 2 - 155, h / 6 + 72, 150, 20));
-        assert_eq!(skin[7], (200, w / 2 - 100, h / 6 + 96, 200, 20));
+        assert_eq!(skin[7], (210, w / 2 - 155, h / 6 + 96, 150, 20));
+        assert_eq!(skin[8], (211, w / 2 + 5, h / 6 + 96, 150, 20));
+        assert_eq!(skin[9], (200, w / 2 - 100, h / 6 + 120, 200, 20));
         let chat = layout(Screen::Chat, false, w, h);
         assert_eq!(chat[3], (Opt::ChatOpacity as i32, w / 2 + 5, h / 6 + 24, 150, 20));
         assert_eq!(chat.last().unwrap(), &(200, w / 2 - 100, h / 6 + 120, 200, 20));
@@ -2006,5 +2324,18 @@ mod tests {
         assert_eq!(add[2], (2, w / 2 - 100, h / 4 + 72, 200, 20));
         let lang = layout(Screen::Language, false, w, h);
         assert_eq!(lang[1], (6, w / 2 + 5, h - 38, 150, 20));
+    }
+}
+
+#[cfg(test)]
+mod capa_tests {
+    use super::*;
+
+    #[test]
+    fn url_do_editor_de_capa() {
+        let s = crate::auth::Session { name: "lzofseven".into(), uuid: "0123-abcd".into(), access_token: "x".into(), source: None };
+        assert_eq!(cape_editor_url(&s, "f00"), "https://optifine.net/capeChange?u=0123abcd&n=lzofseven&s=f00");
+        let id = cape_server_id();
+        assert!(!id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 }

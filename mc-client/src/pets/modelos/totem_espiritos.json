@@ -1,0 +1,29 @@
+{
+  "escala": 0.6,
+  "sombra": 0.35,
+  "pecas": [
+    {"nome": "base", "osso": "base", "visual": "bloco:minecraft:mossy_cobblestone", "centro": [0, 0.1, 0], "tamanho": [0.7, 0.2, 0.7]},
+
+    {"nome": "sol", "osso": "rosto1", "visual": "bloco:minecraft:stripped_jungle_log", "centro": [0, 0.4, 0], "tamanho": [0.62, 0.8, 0.62]},
+    {"nome": "sol_raio_a", "osso": "rosto1", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.42, -0.08], "tamanho": [1.42, 0.12, 0.08], "rot": [0, 0, 26], "brilho": 13, "grupo": "raio"},
+    {"nome": "sol_raio_b", "osso": "rosto1", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.42, -0.08], "tamanho": [1.42, 0.12, 0.08], "rot": [0, 0, -26], "brilho": 13, "grupo": "raio"},
+    {"nome": "sol_olho_e", "osso": "rosto1", "visual": "bloco:minecraft:ochre_froglight", "centro": [0.15, 0.55, 0.33], "tamanho": [0.17, 0.17, 0.06], "brilho": 15, "grupo": "olho"},
+    {"nome": "sol_olho_d", "osso": "rosto1", "visual": "bloco:minecraft:ochre_froglight", "centro": [-0.15, 0.55, 0.33], "tamanho": [0.17, 0.17, 0.06], "brilho": 15, "grupo": "olho"},
+    {"nome": "sol_boca", "osso": "rosto1", "visual": "bloco:minecraft:black_concrete", "centro": [0, 0.22, 0.325], "tamanho": [0.34, 0.08, 0.05], "grupo": "boca"},
+
+    {"nome": "lua", "osso": "rosto2", "visual": "bloco:minecraft:stripped_birch_log", "centro": [0, 0.4, 0], "tamanho": [0.62, 0.8, 0.62]},
+    {"nome": "lua_olho_e", "osso": "rosto2", "visual": "bloco:minecraft:pearlescent_froglight", "centro": [0.15, 0.54, 0.33], "tamanho": [0.18, 0.06, 0.06], "brilho": 15, "grupo": "olho"},
+    {"nome": "lua_olho_d", "osso": "rosto2", "visual": "bloco:minecraft:pearlescent_froglight", "centro": [-0.15, 0.54, 0.33], "tamanho": [0.18, 0.06, 0.06], "brilho": 15, "grupo": "olho"},
+    {"nome": "lua_nariz", "osso": "rosto2", "visual": "bloco:minecraft:light_blue_terracotta", "centro": [0, 0.37, 0.35], "tamanho": [0.09, 0.22, 0.1]},
+    {"nome": "lua_boca", "osso": "rosto2", "visual": "bloco:minecraft:black_concrete", "centro": [0, 0.17, 0.325], "tamanho": [0.13, 0.12, 0.05], "grupo": "boca"},
+
+    {"nome": "trovao", "osso": "rosto3", "visual": "bloco:minecraft:stripped_dark_oak_log", "centro": [0, 0.4, 0], "tamanho": [0.62, 0.8, 0.62]},
+    {"nome": "trovao_olho_e", "osso": "rosto3", "visual": "bloco:minecraft:verdant_froglight", "centro": [0.15, 0.57, 0.33], "tamanho": [0.18, 0.08, 0.06], "rot": [0, 0, 20], "brilho": 15, "grupo": "olho"},
+    {"nome": "trovao_olho_d", "osso": "rosto3", "visual": "bloco:minecraft:verdant_froglight", "centro": [-0.15, 0.57, 0.33], "tamanho": [0.18, 0.08, 0.06], "rot": [0, 0, -20], "brilho": 15, "grupo": "olho"},
+    {"nome": "trovao_bico", "osso": "rosto3", "visual": "bloco:minecraft:yellow_terracotta", "centro": [0, 0.39, 0.41], "tamanho": [0.15, 0.14, 0.26], "rot": [24, 0, 0]},
+    {"nome": "trovao_boca", "osso": "rosto3", "visual": "bloco:minecraft:red_terracotta", "centro": [0, 0.17, 0.325], "tamanho": [0.3, 0.08, 0.05], "grupo": "boca"},
+    {"nome": "asa_e", "osso": "rosto3", "visual": "bloco:minecraft:stripped_spruce_log[axis=x]", "centro": [0.5, 0.52, -0.06], "tamanho": [0.6, 0.26, 0.05], "rot": [0, 0, 26], "pivo": [0.31, 0.45, -0.06], "grupo": "asa"},
+    {"nome": "asa_d", "osso": "rosto3", "visual": "bloco:minecraft:stripped_spruce_log[axis=x]", "centro": [-0.5, 0.52, -0.06], "tamanho": [0.6, 0.26, 0.05], "rot": [0, 0, -26], "pivo": [-0.31, 0.45, -0.06], "grupo": "asa"},
+    {"nome": "penacho", "osso": "rosto3", "visual": "bloco:minecraft:orange_wool", "centro": [0, 0.89, -0.02], "tamanho": [0.07, 0.36, 0.44], "rot": [20, 0, 0], "pivo": [0, 0.8, -0.02]}
+  ]
+}

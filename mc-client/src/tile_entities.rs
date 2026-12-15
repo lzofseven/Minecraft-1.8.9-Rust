@@ -319,6 +319,11 @@ pub struct TileEntities {
     pub world_time: i64,
     /// O `rand` estático da `TileEntityEnchantmentTable`.
     book_rand: Option<crate::enchant::JavaRandom>,
+    /// LzTweaks (`distanciaTileEntities`): o quadrado da distância de desenho; `None` = a do Minecraft.
+    pub max_dist_sq: Option<f32>,
+    model_chests: [Option<ChestModel>; 2],
+    model_sign: Option<SignModel>,
+    model_skulls: [Option<SkullModel>; 2],
 }
 
 impl TileEntities {
@@ -529,21 +534,8 @@ pub fn chest_matrix(pos: Pos, meta: u16, adj: Adjacent) -> Mat4 {
 /// Textura do baú: 24 a 26 de dezembro é a de Natal (`Calendar`; aqui na data UTC).
 fn is_christmas() -> bool {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let (_, month, day) = civil_from_days(secs.div_euclid(86400));
+    let (_, month, day) = crate::datas::civil_from_days(secs.div_euclid(86400));
     month == 12 && (24..=26).contains(&day)
-}
-
-/// Data civil (ano, mês, dia) a partir de dias desde 1970-01-01.
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + (m <= 2) as i64, m, d)
 }
 
 /// Escala comum da placa e do estandarte.
@@ -724,16 +716,26 @@ impl TileEntities {
         jar: &mut Jar,
         textures: &mut Textures,
         ui: &mut UiBatch,
+        occlusion: Option<&crate::culling::Occlusion<'_>>,
     ) -> Vec<DrawItem> {
         let mut opaque: HashMap<Tex, Geometry> = HashMap::new();
         let mut text = Geometry::default();
         let christmas = is_christmas();
         let time = self.world_time as f32 + partial;
-        let Self { tiles, .. } = self;
-        let mut sign_model = SignModel::new();
+        let max_dist_sq = self.max_dist_sq.unwrap_or(MAX_RENDER_DISTANCE_SQ);
+        let Self { tiles, model_chests, model_sign, model_skulls, .. } = self;
+        let planes = r.shaderpack_name().is_none().then(|| crate::entities::frustum_planes(cam, r.size())).flatten();
         for (&p, tile) in tiles.iter() {
             let centre = Vec3::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5);
-            if (centre - cam.eye).length_squared() >= MAX_RENDER_DISTANCE_SQ {
+            if (centre - cam.eye).length_squared() >= max_dist_sq {
+                continue;
+            }
+            // Baú duplo e livro aberto podem passar dos limites do bloco.
+            let margin = Vec3::splat(2.0);
+            if planes.as_ref().is_some_and(|p| !crate::entities::box_in(p, centre - margin, centre + margin)) {
+                continue;
+            }
+            if occlusion.is_some_and(|occ| occ.hides(centre - margin, centre + margin)) {
                 continue;
             }
             let st = world.block(p.0, p.1, p.2);
@@ -763,7 +765,7 @@ impl TileEntities {
                         (_, true) => "entity/chest/normal_double",
                     };
                     let Some(tex) = textures.jar(r, jar, path) else { continue };
-                    let mut model = ChestModel::new(large);
+                    let model = model_chests[usize::from(large)].get_or_insert_with(|| ChestModel::new(large));
                     let m = chest_matrix(p, meta, adj);
                     let angle = tile.lid_angle(partial);
                     put(tex, &mut |s| model.emit(s, &m, angle));
@@ -780,6 +782,7 @@ impl TileEntities {
                     let Some(tex) = textures.jar(r, jar, "entity/sign") else { continue };
                     let base = sign_matrix(p, id == STANDING_SIGN, meta);
                     let m = base * Mat4::from_scale(Vec3::new(SIGN_SCALE, -SIGN_SCALE, -SIGN_SCALE));
+                    let sign_model = model_sign.get_or_insert_with(SignModel::new);
                     sign_model.stick.show = id == STANDING_SIGN;
                     put(tex, &mut |s| {
                         s.tex = (64.0, 32.0);
@@ -809,7 +812,7 @@ impl TileEntities {
                     let Some(tex) = tex else { continue };
                     let humanoid = matches!(tile.skull_type, 2 | 3);
                     let (m, yaw) = skull_matrix(p, meta, tile.skull_rot);
-                    let mut model = SkullModel::new(humanoid);
+                    let model = model_skulls[usize::from(humanoid)].get_or_insert_with(|| SkullModel::new(humanoid));
                     put(tex, &mut |s| model.emit(s, &m, yaw));
                 }
                 STANDING_BANNER | WALL_BANNER => {
@@ -1451,12 +1454,5 @@ mod tests {
         let (lo, hi) = bounds(&geo);
         assert!((hi[0] - lo[0] - 1.0).abs() < 1e-4 && (hi[1] - lo[1] - 1.0).abs() < 1e-4, "{lo:?} {hi:?}");
         assert!((lo[0] + hi[0] - 1.0).abs() < 1e-4 && (lo[2] + hi[2] - 1.0).abs() < 1e-4, "{lo:?} {hi:?}");
-    }
-
-    #[test]
-    fn christmas_dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(19358), (2023, 1, 1));
-        assert_eq!(civil_from_days(19723 + 359), (2024, 12, 25));
     }
 }

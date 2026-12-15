@@ -39,13 +39,13 @@ pub fn creeper_flash(swell_prev: i32, swell: i32, t: f32) -> Option<f32> {
 }
 
 /// Código da tinta de um mob/jogador neste quadro, ou `None`. Dano (`hurtTime`/`deathTime`) tem prioridade.
-pub fn tint_code(e: &Entity, t: f32) -> Option<(u8, bool)> {
+pub fn tint_code(e: &Entity, t: f32, hit_strength: f32) -> Option<(u8, bool)> {
     let flash = match e.kind {
         Kind::Mob(50) => creeper_flash(e.mob_state.swell_prev, e.mob_state.swell, t),
         _ => None,
     };
     if e.hurt_time > 0 || e.death_time > 0 {
-        Some((overlay_code(false, 0.3), false))
+        (hit_strength > 0.0).then(|| (overlay_code(false, hit_strength), false))
     } else {
         flash.map(|a| (overlay_code(true, a), true))
     }

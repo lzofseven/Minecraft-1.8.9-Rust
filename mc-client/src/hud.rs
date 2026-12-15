@@ -34,6 +34,8 @@ pub struct Team {
     pub visibility: u8,
     /// `getChatFormat().getColorIndex()` quando é uma das 16 cores (RESET por padrão).
     pub color: Option<u8>,
+    /// `getSeeFriendlyInvisiblesEnabled`: os jogadores do time veem os colegas invisíveis (como fantasmas).
+    pub see_friendly_invisibles: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +89,8 @@ pub struct Hud {
     pub chat: NewChat,
     /// `GuiChat` aberta (`mc.currentScreen instanceof GuiChat`).
     pub chat_screen: Option<ChatScreen>,
+    /// Chat persistente: rascunho e se o chat fica aberto nas trocas de mundo.
+    pub chat_persist: crate::chat_persist::ChatPersist,
     /// Espelho de `chat_screen.is_some()` para quem só quer saber se o chat está aberto.
     pub chat_open: bool,
     pub chat_mouse: ChatMouse,
@@ -99,6 +103,8 @@ pub struct Hud {
     pub tab_footer: String,
     pub show_tab: bool,
     pub tab: crate::tab_list::TabList,
+    /// Largura da tela quando a lista do tab foi pedida neste quadro e ainda não foi desenhada.
+    pub tab_pending: Option<i32>,
     pub show_debug: bool,
     /// `highlightingItemStack`, o nome dele (`getDisplayName`, itálico se é nome próprio) e
     /// `remainingHighlightTicks`; `heldItemTooltips` liga o desenho.
@@ -116,6 +122,7 @@ pub struct Hud {
     pub xp_bar: f32,
     pub xp_level: i32,
     pub selected: u8,
+    pub locked_hotbar: [bool; 9],
     /// 0 sobrevivência, 1 criativo, 2 aventura, 3 espectador.
     pub gamemode: u8,
     /// Opções do chat (options.txt): visibilidade, opacidade, escala, largura e alturas (0..1).
@@ -141,8 +148,24 @@ pub struct Hud {
     pub vignette: f32,
     /// Ganchos do `--test-world`: forçam entradas que o servidor/mundo daria.
     pub force: Force,
-    /// OptiFine do jogador (vinheta).
-    pub vis: crate::visuals::Visuals,
+    /// OptiFine/LzTweaks do jogador (fome, chefe, abóbora).
+    pub vis: crate::lzcfg::Visuals,
+    /// Scoreboard do LzTweaks (lztweaks.cfg do lzofseven); `None` desenha o vanilla.
+    pub lz_scoreboard: Option<crate::lzcfg::ScoreboardHud>,
+    /// `lz_interface.vidroPlacar`: o placar lateral (o do módulo e o do Minecraft) com fundo de vidro.
+    pub sidebar_glass: bool,
+    /// O painel do menu do RSHIFT aberto (px da GUI): o placar que o cruza não é desenhado (o lugar dele continua
+    /// contando para os HUDs da âncora de baixo).
+    pub menu_cover: Option<[f32; 4]>,
+    /// HUD de poções do LzTweaks.
+    pub lz_potions: Option<crate::lzcfg::PotionHud>,
+    /// O Mush Overlay está na tela: os HUDs do LzTweaks saem da frente da tabela.
+    pub lz_covered: bool,
+    /// `mod_vanillahud`: peças da HUD escondidas, movidas e escaladas.
+    pub lz_vanilla: Option<crate::lzcfg::VanillaHud>,
+    /// Caixas do placar e das poções neste quadro (id, caixa, tamanho) e se o editor de HUD está aberto.
+    pub lz_bounds: Vec<(&'static str, [f32; 4], f32)>,
+    pub editing_huds: bool,
 }
 
 /// Entradas forçadas pelo `MINE_RS_TEST_HUD` (só no mundo de teste).
@@ -181,8 +204,13 @@ impl Default for Hud {
     fn default() -> Self {
         Self {
             ticks: 0,
-            chat: NewChat::default(),
+            chat: NewChat::with_lz(if cfg!(test) { None } else { crate::lzcfg::LzChat::from(&crate::lzcfg::LzConfig::load()) }),
             chat_screen: None,
+            chat_persist: crate::chat_persist::ChatPersist::new(if cfg!(test) {
+                crate::chat_persist::ChatPersistCfg::default()
+            } else {
+                crate::chat_persist::ChatPersistCfg::from(&crate::lzcfg::LzConfig::load())
+            }),
             chat_open: false,
             chat_mouse: ChatMouse::default(),
             title: Title::default(),
@@ -193,6 +221,7 @@ impl Default for Hud {
             tab_footer: String::new(),
             show_tab: false,
             tab: Default::default(),
+            tab_pending: None,
             show_debug: false,
             highlighting: None,
             highlight_name: String::new(),
@@ -207,6 +236,7 @@ impl Default for Hud {
             xp_bar: 0.0,
             xp_level: 0,
             selected: 0,
+            locked_hotbar: [false; 9],
             gamemode: 0,
             food_saturation: 5.0,
             hardcore: false,
@@ -224,6 +254,14 @@ impl Default for Hud {
             vignette: 0.0,
             force: Force::default(),
             vis: Default::default(),
+            lz_scoreboard: if cfg!(test) { None } else { crate::lzcfg::ScoreboardHud::from(&crate::lzcfg::LzConfig::load()) },
+            sidebar_glass: false,
+            menu_cover: None,
+            lz_potions: if cfg!(test) { None } else { crate::lzcfg::PotionHud::from(&crate::lzcfg::LzConfig::load()) },
+            lz_covered: false,
+            lz_vanilla: None,
+            lz_bounds: Vec::new(),
+            editing_huds: false,
         }
     }
 }
@@ -238,16 +276,48 @@ impl Hud {
     }
 
     /// `displayGuiScreen(new GuiChat(prefix))`: abre o chat com o texto inicial.
+    /// Com o Chat persistente, o rascunho guardado entra no lugar do texto inicial.
     pub fn open_chat(&mut self, prefix: &str) {
-        self.chat_screen = Some(ChatScreen::new(prefix, self.chat.sent.len()));
+        let text = self.chat_persist.opening_text(prefix);
+        self.chat_screen = Some(ChatScreen::new(&text, self.chat.sent.len()));
         self.chat_open = true;
     }
 
-    /// `GuiChat.onGuiClosed`.
+    /// `GuiChat.onGuiClosed`. O texto não enviado vira o rascunho do Chat persistente.
     pub fn close_chat(&mut self) {
-        self.chat_screen = None;
+        if let Some(screen) = self.chat_screen.take() {
+            self.chat_persist.on_close(screen.current_text(), screen.submitted());
+        }
         self.chat_open = false;
         self.chat.reset_scroll();
+    }
+
+    /// Troca de tela do servidor (`Swap`) com o chat talvez aberto: fecha o chat se o 1.8.9 fecharia e o Chat
+    /// persistente não o mantém. Devolve se o chat continua aberto.
+    pub fn chat_swap(&mut self, t: crate::chat_persist::Swap) -> bool {
+        if self.chat_open && self.chat_persist.cfg.closes_chat(t) {
+            self.close_chat();
+        }
+        self.chat_open
+    }
+
+    /// A `Hud` nova de outra conexão (`NetHandlerPlayClient` novo): só o Chat persistente (rascunho da sessão do
+    /// jogo e configuração) passa adiante.
+    pub fn for_next_connection(&mut self) -> Self {
+        self.close_chat();
+        Self { chat_persist: std::mem::take(&mut self.chat_persist), ..Self::default() }
+    }
+
+    /// Chat mantido aberto pelo Chat persistente por cima de uma tela sem HUD (`GuiDownloadTerrain`): as linhas e
+    /// o campo, como o `GuiChat` desenharia.
+    pub fn draw_chat_over_screen(&mut self, ui: &mut UiBatch, w: f32, h: f32) {
+        if self.chat_screen.is_none() {
+            return;
+        }
+        self.draw_chat(ui, h);
+        if let Some(screen) = &mut self.chat_screen {
+            screen.draw(ui, w as i32, h as i32);
+        }
     }
 
     /// `GuiChat.sendChatMessage(msg, addToHistory)`: guarda no histórico; o envio fica com o jogo.
@@ -331,6 +401,16 @@ impl Hud {
         self.gamemode == 0 || self.gamemode == 2
     }
 
+    /// Editor de HUD: a peça `id` (`VANILLA_TARGETS`) aparece agora; no criativo vida, fome, armadura, ar e XP somem e a
+    /// barra de chefe só existe com um chefe. Os HUDs do mod sempre aparecem (`true`).
+    pub fn vanilla_piece_shown(&self, id: &str) -> bool {
+        match id {
+            "vhealth" | "vfood" | "varmor" | "vair" | "vxp" => self.survival_like(),
+            "vboss" => !self.track.bosses.is_empty(),
+            _ => true,
+        }
+    }
+
     /// `EntityPlayerSP.setPlayerSPHealth` + `FoodStats`: vida chegando do servidor (0x06).
     pub fn set_health(&mut self, health: f32, food: i32, saturation: f32, valid_before: bool) {
         if valid_before {
@@ -392,6 +472,8 @@ impl Hud {
                 "air" => self.track.air = f(300.0) as i32,
                 "armor" => self.armor = f(0.0) as i32,
                 "hardcore" => self.hardcore = true,
+                // Tela de depuração aberta (F3): eixos no lugar da mira.
+                "f3" => self.show_debug = true,
                 "hurt" => self.hurt_resistant_time = 20,
                 "water" => self.force.water = true,
                 "pumpkin" => self.force.pumpkin = true,
@@ -473,42 +555,82 @@ impl Hud {
     }
 
     /// Desenha tudo na área de GUI `w` x `h`.
-    pub fn draw(&mut self, ui: &mut UiBatch, w: f32, h: f32, partial: f32, debug: &DebugInfo) {
+    pub fn draw(&mut self, ui: &mut UiBatch, w: f32, h: f32, partial: f32, debug: &DebugInfo, lz_font: Option<&crate::lzhud::LzFont>) {
         // ScaledResolution: largura e altura são inteiras (teto).
         let (w, h) = (w.ceil(), h.ceil());
         let cx = (w / 2.0).floor();
         let (wi, hi) = (w as i32, h as i32);
         self.draw_overlays(ui, w, h, partial);
-        if self.gamemode != 3 {
+        // VanillaHud: cada peça com o deslocamento e o tamanho do mod_vanillahud (Pre/Post com push/popMatrix).
+        let saved = ui.transform;
+        let vh = self.lz_vanilla;
+        let hidden = |i: usize| vh.is_some_and(|v| v.hide[i]);
+        let piece = |ui: &mut UiBatch, i: usize| ui.transform = vh.and_then(|v| v.transform(i, wi, hi)).or(saved);
+        if self.gamemode != 3 && !hidden(0) {
+            piece(ui, 0);
             ui.gui(WIDGETS, cx - 91.0, h - 22.0, 0.0, 0.0, 182.0, 22.0);
             ui.gui(WIDGETS, cx - 91.0 - 1.0 + self.selected as f32 * 20.0, h - 22.0 - 1.0, 0.0, 22.0, 24.0, 22.0);
+            for (i, _) in self.locked_hotbar.iter().enumerate().filter(|(_, locked)| **locked) {
+                ui.rect(cx - 82.0 + i as f32 * 20.0, h - 2.0, 4.0, 1.0, 0xFFFFBE3C);
+            }
         }
-        self.draw_boss(ui, wi);
+        if self.vis.hud_boss && !hidden(6) {
+            piece(ui, 6);
+            self.draw_boss(ui, wi);
+        }
+        ui.transform = saved;
         if self.survival_like() {
             self.draw_stats(ui, wi, hi);
         }
-        if self.env.riding_horse {
-            let (y, fill) = crate::hud_stats::jump_bar(hi, self.horse_jump.power);
-            let x = cx - 91.0;
-            ui.gui(ICONS, x, y as f32, 0.0, 84.0, 182.0, 5.0);
-            if fill > 0 {
-                ui.gui(ICONS, x, y as f32, 0.0, 89.0, fill as f32, 5.0);
+        if !hidden(5) {
+            piece(ui, 5);
+            if self.env.riding_horse {
+                let (y, fill) = crate::hud_stats::jump_bar(hi, self.horse_jump.power);
+                let x = cx - 91.0;
+                ui.gui(ICONS, x, y as f32, 0.0, 84.0, 182.0, 5.0);
+                if fill > 0 {
+                    ui.gui(ICONS, x, y as f32, 0.0, 89.0, fill as f32, 5.0);
+                }
+            } else if self.survival_like() {
+                match vh.map_or(crate::lzcfg::STAT_STYLE_VANILLA, |v| v.style[crate::hud_stats::XP]) {
+                    crate::lzcfg::STAT_STYLE_VANILLA => {
+                        self.draw_exp(ui, wi, hi);
+                        if vh.is_some_and(|v| v.counter[crate::hud_stats::XP]) {
+                            let (y, _) = crate::hud_stats::exp_bar(hi, self.xp_bar);
+                            let s = format!("{}%", (self.xp_bar * 100.0).floor() as i32);
+                            ui.text(cx + 91.0 + STAT_GAP, y as f32 - 2.0, &s, 0xFF80FF20, true);
+                        }
+                    }
+                    st => self.draw_exp_styled(ui, st, wi, hi),
+                }
             }
-        } else if self.survival_like() {
-            self.draw_exp(ui, wi, hi);
+        }
+        ui.transform = saved;
+        // HudEditor: as peças visíveis da HUD do Minecraft também são alvos.
+        if let (true, Some(v)) = (self.editing_huds, vh) {
+            for i in 0..7 {
+                if !v.hide[i] {
+                    self.lz_bounds.push((crate::lzcfg::VANILLA_TARGETS[i], v.frame(i, wi, hi), v.off[i].2));
+                }
+            }
         }
         // O seletor do espectador (`GuiSpectator.renderSelectedItem`) não foi portado.
         if self.held_item_tooltips && self.gamemode != 3 {
             self.draw_selected_item(ui, wi, hi);
         }
-        self.draw_scoreboard(ui, w, h);
+        let mark = ui.mark();
+        self.draw_scoreboard(ui, w, h, lz_font);
+        crate::hud::hide_under(ui, mark, self.menu_cover);
         self.draw_action_bar(ui, cx, h, partial);
         self.draw_title(ui, cx, h, partial);
         self.draw_chat(ui, h);
         // GuiIngame.renderGameOverlay: updatePlayerList(false) com a tecla solta.
         self.tab.update(self.show_tab);
-        if self.show_tab {
-            self.draw_tab(ui, wi);
+        // A lista fica para o fim da GUI (`draw_pending_tab`): por cima dos HUDs do LzTweaks e do vidro deles.
+        self.tab_pending = self.show_tab.then_some(wi);
+        // RenderGameOverlayEvent.Post(ALL): o HUD de poções do LzTweaks, escondido com o F3.
+        if let (Some(m), false, false) = (self.lz_potions, self.show_debug, self.lz_covered) {
+            self.draw_lz_potions(ui, wi, hi, &m);
         }
         if self.show_debug {
             crate::debug_overlay::draw(ui, wi, debug);
@@ -536,7 +658,7 @@ impl Hud {
             let rgb = if env.border_warn > 0.0 { [0.0, env.border_warn, env.border_warn] } else { [v, v, v] };
             ui.vignette(w, h, rgb);
         }
-        if env.third_person == 0 && env.helmet_pumpkin {
+        if env.third_person == 0 && env.helmet_pumpkin && self.vis.pumpkin_overlay {
             ui.sprite_alpha(0.0, 0.0, w, h, PUMPKIN_BLUR.0 as f32, PUMPKIN_BLUR.1 as f32, 256.0, 256.0, 0xFF00_0000 | 0xFFFFFF);
         }
         if !self.effects.has(potion::CONFUSION) {
@@ -546,7 +668,7 @@ impl Hud {
                 ui.sprite_alpha(0.0, 0.0, w, h, PORTAL.0 as f32, PORTAL.1 as f32, 16.0, 16.0, (alpha << 24) | 0xFFFFFF);
             }
         }
-        if env.third_person == 0 && env.eyes_in_water && !env.spectator {
+        if env.third_person == 0 && env.eyes_in_water && !env.spectator && self.vis.water_overlay {
             // renderWaterOverlayTexture: cor = brilho, alfa 0.5; tex repete 4x e desliza com a direção.
             let f = (env.brightness.clamp(0.0, 1.0) * 255.0) as u32;
             let color = (128 << 24) | (f << 16) | (f << 8) | f;
@@ -612,6 +734,35 @@ impl Hud {
         }
     }
 
+    /// Experiência nos estilos do `mod_vanillahud`: Número (o nível e o progresso, sem barra) ou Barra (lisa, com o
+    /// nível em cima).
+    fn draw_exp_styled(&mut self, ui: &mut UiBatch, style: u8, w: i32, h: i32) {
+        let pct = (self.xp_bar.clamp(0.0, 1.0) * 100.0).floor() as i32;
+        let cx = (w / 2) as f32;
+        let ty = h as f32 - 31.0 - 4.0;
+        let outlined = |ui: &mut UiBatch, s: &str, x: f32, y: f32| {
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                ui.text(x + dx, y + dy, s, 0x000000, false);
+            }
+            ui.text(x, y, s, 0x80FF20, false);
+        };
+        if style == crate::lzcfg::STAT_STYLE_NUMBER {
+            let s = format!("{}  •  {pct}%", self.xp_level);
+            let tw = ui.text_width(&s);
+            outlined(ui, &s, (cx - tw / 2.0).floor(), ty + 5.0);
+            return;
+        }
+        let (y, _) = crate::hud_stats::exp_bar(h, self.xp_bar);
+        let x = cx - 91.0;
+        ui.rect(x, y as f32, 182.0, 5.0, STAT_BAR_BG);
+        ui.rect(x, y as f32, (182.0 * self.xp_bar.clamp(0.0, 1.0)).round(), 5.0, STAT_COLORS[crate::hud_stats::XP]);
+        if self.xp_level > 0 {
+            let s = self.xp_level.to_string();
+            let tw = ui.text_width(&s);
+            outlined(ui, &s, (cx - tw / 2.0).floor(), ty);
+        }
+    }
+
     /// Entradas de `renderPlayerStats` a partir do estado atual.
     pub fn stats(&self, blink: bool, last_health: i32) -> Stats {
         Stats {
@@ -632,18 +783,41 @@ impl Hud {
             riding: self.riding.is_some(),
             mount: self.mount_health(),
             update_counter: self.ticks as i32,
-            hide_food: false,
+            hide_food: !self.vis.hud_food || self.lz_vanilla.is_some_and(|v| v.hide[2]),
+            hide_health: self.lz_vanilla.is_some_and(|v| v.hide[1]),
             blink,
             last_health,
         }
     }
 
     fn draw_stats(&mut self, ui: &mut UiBatch, w: i32, h: i32) {
+        use crate::hud_stats::{AIR, ARMOR, FOOD, HEALTH};
+        use crate::lzcfg::STAT_STYLE_VANILLA;
         let (blink, last) = self.blink.step(self.health, self.hurt_resistant_time, self.ticks as i32, self.env.now_ms);
         let stats = self.stats(blink, last);
-        for i in crate::hud_stats::layout(&stats, w, h) {
+        let saved = ui.transform;
+        let icons = crate::hud_stats::layout(&stats, w, h);
+        for i in &icons {
+            let (part, mount) = crate::hud_stats::icon_part(i);
+            if let Some(v) = self.lz_vanilla {
+                // Escondida, ou desenhada em outro estilo logo abaixo (os corações da montaria ficam como são).
+                if !mount && (v.hide[part] || v.style[part] != STAT_STYLE_VANILLA) {
+                    continue;
+                }
+                ui.transform = v.transform(part, w, h).or(saved);
+            }
             ui.gui(ICONS, i.x as f32, i.y as f32, i.u as f32, i.v as f32, 9.0, 9.0);
         }
+        // mod_vanillahud: estilo Número/Barra e o contador, na linha que o Minecraft mostraria agora.
+        if let Some(v) = self.lz_vanilla {
+            let rows = crate::hud_stats::rows(&icons);
+            for part in [HEALTH, FOOD, ARMOR, AIR] {
+                let Some(row) = rows[part].filter(|_| !v.hide[part]) else { continue };
+                ui.transform = v.transform(part, w, h).or(saved);
+                draw_stat(ui, part, v.style[part], v.counter[part], &stats, row, w);
+            }
+        }
+        ui.transform = saved;
     }
 
     /// `Scoreboard.getSortedScores` sem os "#", no máximo os 15 últimos: (jogador, pontos) em ordem crescente.
@@ -664,7 +838,142 @@ impl Hud {
         Some((display, scores))
     }
 
-    fn draw_scoreboard(&mut self, ui: &mut UiBatch, w: f32, h: f32) {
+    /// `ClientHud.scoreboard` + `bounds` do LzTweaks: título com faixa, linhas sem os números (por padrão), na posição
+    /// e no tamanho da config, com a fonte do cliente (`font=0`) ou a do Minecraft.
+    fn draw_lz_scoreboard(&mut self, ui: &mut UiBatch, w: f32, h: f32, m: &crate::lzcfg::ScoreboardHud, font: Option<&crate::lzhud::LzFont>) {
+        if m.hide {
+            return;
+        }
+        let Some((display, scores)) = self.sidebar_scores() else {
+            if self.editing_huds {
+                let (bw, bh) = ((20.0 * m.scale).ceil(), (12.0 * m.scale).ceil());
+                let px = if m.x < 0 { w - bw + m.x as f32 } else { m.x as f32 };
+                let py = if m.y < 0 { ((h - bh) / 2.0).floor() } else { m.y as f32 };
+                let b = [px.min(w - bw).max(0.0), py.min(h - bh).max(0.0), bw, bh];
+                ui.round_rect(b[0], b[1], bw, bh, 2.0, 0x40FF_FFFF);
+                self.lz_bounds.push(("scoreboard", b, m.scale));
+            }
+            return;
+        };
+        let text = crate::lzhud::Text { font: font.filter(|_| !m.mc_font) };
+        let sb = &self.scoreboard;
+        // ScoreboardHud.rows: o título e as linhas de cima para baixo (maior pontuação em cima).
+        let rows: Vec<(String, String)> = scores.iter().rev().map(|(p, v)| (sb.format_name(p), v.to_string())).collect();
+        // Vidro: o fundo pedido vale mesmo sem o fundo comum, e o texto ganha um respiro mínimo da borda curva.
+        let glass = self.sidebar_glass && ui.glass_enabled;
+        let (pad, lh) = (if glass { m.padding.max(mc_render::theme::SPACE_1) } else { m.padding }, text.line_h());
+        let th = if m.title { lh + 3.0 } else { 0.0 };
+        let mut tw = if m.title { text.width(ui, &display) } else { 0.0 };
+        for (name, pts) in &rows {
+            tw = tw.max(text.width(ui, name) + if m.numbers { 8.0 + text.width(ui, pts) } else { 0.0 });
+        }
+        let dw = tw.ceil() + pad * 2.0;
+        let dh = (th + rows.len() as f32 * lh).ceil() + pad * 2.0;
+        // bounds: (int) com a escala; x/y negativos contam da direita / do centro.
+        let (bw, bh) = ((dw * m.scale).ceil(), (dh * m.scale).ceil());
+        let px = if m.x < 0 { w - bw + m.x as f32 } else { m.x as f32 };
+        let py = if m.y < 0 { ((h - bh) / 2.0).floor() } else { m.y as f32 };
+        let (x0, y0) = (px.min(w - bw).max(0.0).floor(), py.min(h - bh).max(0.0).floor());
+        // A caixa reservada tem sempre o respiro do vidro: ligar o vidro do placar não mexe nos HUDs acomodados ao lado.
+        let grow = ((mc_render::theme::SPACE_1 - pad).max(0.0) * m.scale).ceil();
+        self.lz_bounds.push(("scoreboard", [(x0 - grow).max(0.0), (y0 - grow).max(0.0), bw + grow * 2.0, bh + grow * 2.0], m.scale));
+        let saved = ui.transform;
+        ui.transform = Some([m.scale, 0.0, 0.0, m.scale, x0, y0]);
+        // "Placar lateral de vidro" é o fundo pedido: vale mesmo com o fundo comum desligado ou transparente (a tinta
+        // adaptativa cuida do contraste).
+        if glass {
+            // A cor do fundo do módulo vira a tinta, com a tinta adaptativa do tema (texto legível no céu claro).
+            ui.glass(0.0, 0.0, dw, dh, mc_render::theme::glass_hud(m.radius.max(mc_render::theme::RADIUS_S)));
+        } else if m.background {
+            ui.round_rect(0.0, 0.0, dw, dh, m.radius, m.bg);
+            if th > 0.0 {
+                // Faixa do título: um véu claro por cima do fundo (o `titleColor` escuro do mod deixava o título
+                // apagado) e uma linha fina separando as linhas.
+                let band = th + pad;
+                ui.round_rect(0.0, 0.0, dw, band, m.radius, m.title_bg);
+                ui.sprite_alpha(0.0, band / 2.0, dw, band / 2.0, 130.0, 258.0, 1.0, 1.0, m.title_bg);
+                ui.sprite_alpha(0.0, 0.0, dw, band, 130.0, 258.0, 1.0, 1.0, 0x14FF_FFFF);
+                ui.sprite_alpha(pad, band - 0.5, dw - pad * 2.0, 0.5, 130.0, 258.0, 1.0, 1.0, 0x30FF_FFFF);
+            }
+        }
+        if m.border {
+            ui.round_outline(0.0, 0.0, dw, dh, m.radius, m.border_color);
+        }
+        let mut y = pad;
+        if th > 0.0 {
+            // O título sempre com sombra: sem fundo, as cores do servidor (amarelo, laranja) somem no céu claro.
+            let tw = text.width(ui, &display);
+            text.draw(ui, &display, (dw - tw) / 2.0, y + 1.0, 0xFFFFFFFF, true);
+            y += th;
+        }
+        for (name, pts) in &rows {
+            text.draw(ui, name, pad, y, 0xFFFFFFFF, m.shadow);
+            if m.numbers {
+                let pw = text.width(ui, pts);
+                text.draw(ui, pts, dw - pad - pw, y, m.number_color, m.shadow);
+            }
+            y += lh;
+        }
+        ui.transform = saved;
+    }
+
+    /// `PotionHud.render` (fonte do Minecraft). A escala diferente de 1 não é aplicada ao desenho.
+    fn draw_lz_potions(&mut self, ui: &mut UiBatch, sw: i32, sh: i32, m: &crate::lzcfg::PotionHud) {
+        const ROMAN: [&str; 11] = ["", "", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X"];
+        let list: Vec<(&potion::Effect, &(u8, &str, bool, u32, &str, i32))> = self.effects.sorted().into_iter().filter_map(|e| potion::potion(e.id).map(|p| (e, p))).collect();
+        if list.is_empty() {
+            if self.editing_huds {
+                // Prévia no editor sem efeitos: o nome do HUD apagado, numa caixa do tamanho dele.
+                const NAME: &str = "Poções";
+                let tw = ui.text_width(NAME);
+                let (bw, bh) = (((tw + 8.0) * m.scale).ceil() as i32, (20.0 * m.scale).ceil() as i32);
+                let x = if m.right { sw - m.x - bw } else { m.x };
+                let b = [x.min(sw - bw).max(0) as f32, m.y.min(sh - bh).max(0) as f32, bw as f32, bh as f32];
+                ui.round_rect(b[0], b[1], b[2], b[3], 2.0, 0x40FF_FFFF);
+                let saved = ui.transform;
+                ui.transform = Some([m.scale, 0.0, 0.0, m.scale, b[0], b[1]]);
+                ui.text(4.0, 6.0, NAME, 0x99FF_FFFF, true);
+                ui.transform = saved;
+                self.lz_bounds.push(("potions", b, m.scale));
+            }
+            return;
+        }
+        // Amplificador fora de 0..9 vem do servidor como byte: o nível vira número.
+        let name = |e: &potion::Effect, p: &(u8, &str, bool, u32, &str, i32)| {
+            let level = e.amplifier as i32 + 1;
+            let suffix = if (2..11).contains(&level) { ROMAN[level as usize].to_string() } else if level >= 11 { format!(" {level}") } else { String::new() };
+            format!("{}{suffix}", crate::lang::tr(p.4))
+        };
+        let text_x = if m.icons { 20 } else { 0 };
+        let mut width = 20;
+        for (e, p) in &list {
+            width = width.max(text_x + (ui.text_width(&name(e, p)) as i32).max(ui.text_width(&potion::duration_string(e)) as i32));
+        }
+        let (bw, bh) = ((width as f32 * m.scale).ceil() as i32, (list.len() as f32 * 20.0 * m.scale).ceil() as i32);
+        let x = if m.right { sw - m.x - bw } else { m.x };
+        let (x0, y0) = (x.min(sw - bw).max(0) as f32, m.y.min(sh - bh).max(0) as f32);
+        self.lz_bounds.push(("potions", [x0, y0, bw as f32, bh as f32], m.scale));
+        let mut y = 0.0;
+        for (e, p) in &list {
+            let ending = e.duration < 200 && !e.duration_max;
+            if m.blink && ending && e.duration / 10 % 2 == 0 {
+                y += 20.0;
+                continue;
+            }
+            if m.icons && p.5 >= 0 {
+                ui.gui(mc_render::ui::INVENTORY, x0, y0 + y, (p.5 % 8 * 18) as f32, (198 + p.5 / 8 * 18) as f32, 18.0, 18.0);
+            }
+            ui.text(x0 + text_x as f32, y0 + y + 1.0, &name(e, p), if p.2 { 0xFF6B6B } else { 0xFFFFFF }, true);
+            ui.text(x0 + text_x as f32, y0 + y + 10.0, &potion::duration_string(e), if ending { 0xFF5555 } else { 0xAAAAAA }, true);
+            y += 20.0;
+        }
+    }
+
+    fn draw_scoreboard(&mut self, ui: &mut UiBatch, w: f32, h: f32, lz_font: Option<&crate::lzhud::LzFont>) {
+        if let Some(m) = self.lz_scoreboard.clone() {
+            self.draw_lz_scoreboard(ui, w, h, &m, lz_font);
+            return;
+        }
         let Some((display, scores)) = self.sidebar_scores() else { return };
         let sb = &self.scoreboard;
         let lines: Vec<(String, String)> = scores.iter().map(|(p, v)| (sb.format_name(p), format!("§c{v}"))).collect();
@@ -677,15 +986,27 @@ impl Hud {
         let base = (h / 2.0).floor() + (total / 3.0).floor();
         let left = w - width - 3.0;
         let right = w - 3.0 + 2.0;
+        // Vidro: um painel do título à última linha no lugar das faixas pretas.
+        let glass = self.sidebar_glass && ui.glass_enabled && !lines.is_empty();
+        if glass {
+            let top = base - lines.len() as f32 * 9.0 - 10.0;
+            ui.glass(left - 3.0, top - 1.0, right - left + 4.0, base - top + 2.0, mc_render::theme::glass_hud(mc_render::theme::RADIUS_S / 2.0));
+        }
         for (i, (name, pts)) in lines.iter().enumerate() {
             let y = base - (i + 1) as f32 * 9.0;
-            ui.rect(left - 2.0, y, right - (left - 2.0), 9.0, 0x50000000);
+            if !glass {
+                ui.rect(left - 2.0, y, right - (left - 2.0), 9.0, 0x50000000);
+            }
             ui.text(left, y, name, 0xFFFFFF, false);
             let pw = ui.text_width(pts);
             ui.text(right - pw, y, pts, 0xFFFFFF, false);
             if i + 1 == lines.len() {
-                ui.rect(left - 2.0, y - 9.0 - 1.0, right - (left - 2.0), 9.0, 0x60000000);
-                ui.rect(left - 2.0, y - 1.0, right - (left - 2.0), 1.0, 0x50000000);
+                if glass {
+                    ui.rect(left - 2.0, y - 1.0, right - (left - 2.0), 1.0, mc_render::theme::LINE);
+                } else {
+                    ui.rect(left - 2.0, y - 9.0 - 1.0, right - (left - 2.0), 9.0, 0x60000000);
+                    ui.rect(left - 2.0, y - 1.0, right - (left - 2.0), 1.0, 0x50000000);
+                }
                 let dw = ui.text_width(&display);
                 ui.text(left + (width / 2.0).floor() - (dw / 2.0).floor(), y - 9.0, &display, 0xFFFFFF, false);
             }
@@ -722,9 +1043,11 @@ impl Hud {
         }
         let alpha = Self::fade_alpha(age, 60.0);
         if alpha > 8 {
+            // GuiIngame (e GuiIngameForge.renderRecordOverlay): `drawString(s, -getStringWidth(s) / 2, -4, cor)`,
+            // metade inteira da largura e sem sombra.
             let text = text.clone();
-            let tw = ui.text_width(&text);
-            ui.text(cx - tw / 2.0, h - 68.0 - 4.0, &text, (alpha << 24) | 0xFFFFFF, true);
+            let half = ui.string_width(&text) / 2;
+            ui.text(cx - half as f32, h - 68.0 - 4.0, &text, (alpha << 24) | 0xFFFFFF, false);
         }
     }
 
@@ -761,6 +1084,15 @@ impl Hud {
         self.chat.draw(ui, &self.chat_cfg, self.chat_open, self.ticks as i32, h);
     }
 
+    /// A lista do tab pedida no `draw`, depois de todos os HUDs: numa camada de vidro nova, que nenhum vidro de
+    /// HUD cobre.
+    pub fn draw_pending_tab(&mut self, ui: &mut UiBatch) {
+        if let Some(w) = self.tab_pending.take() {
+            ui.glass_layer();
+            self.draw_tab(ui, w);
+        }
+    }
+
     fn draw_tab(&mut self, ui: &mut UiBatch, screen_w: i32) {
         let sb = &self.scoreboard;
         let objective = sb.list.as_deref().filter(|o| sb.objectives.contains_key(*o)).map(|o| crate::tab_list::ListObjective { name: o, hearts: sb.hearts.contains(o) });
@@ -772,4 +1104,98 @@ impl Hud {
 /// Mensagem para o terminal (sem cores).
 pub fn plain(s: &str) -> String {
     strip_codes(s)
+}
+
+/// Cores das barras das estatísticas (índice = peça do `mod_vanillahud`): vida, fome, armadura, ar, experiência. São
+/// as cores dos ícones do Minecraft, não da interface.
+const STAT_COLORS: [u32; 6] = [0, 0xFFD8_3A3A, 0xFFC9_853F, 0xFFA9_B4BE, 0xFF3F_A2E8, 0xFF80_FF20];
+/// Fundo das barras e espaço entre a linha de ícones e o contador.
+const STAT_BAR_BG: u32 = 0x8000_0000;
+const STAT_GAP: f32 = 2.0;
+/// Absorção (o "+N" depois da vida).
+const STAT_EXTRA: u32 = 0xFFFF_FF55;
+
+/// Uma linha de estatística no estilo do `mod_vanillahud`: no do Minecraft só o contador (se ligado), no Número um
+/// ícone e o valor, na Barra a barra preenchida com o valor dentro. As linhas da direita (fome, ar) crescem para a
+/// esquerda, como os ícones.
+fn draw_stat(ui: &mut UiBatch, part: usize, style: u8, counter: bool, s: &crate::hud_stats::Stats, row: crate::hud_stats::Row, w: i32) {
+    use crate::hud_stats::{AIR, FOOD};
+    use crate::lzcfg::{STAT_STYLE_BAR, STAT_STYLE_NUMBER, STAT_STYLE_VANILLA};
+    let right = part == FOOD || part == AIR;
+    let (v, extra) = crate::hud_stats::stat_text(part, s);
+    let text = v.to_string();
+    let extra = (extra > 0).then(|| format!(" +{extra}"));
+    let tw = ui.text_width(&text) + extra.as_deref().map_or(0.0, |e| ui.text_width(e));
+    let y = row.y as f32;
+    let write = |ui: &mut UiBatch, x: f32| {
+        // `text` devolve a largura: a absorção vem logo depois do valor.
+        let vw = ui.text(x, y + 1.0, &text, 0xFFFF_FFFF, true);
+        if let Some(e) = &extra {
+            ui.text(x + vw, y + 1.0, e, STAT_EXTRA, true);
+        }
+    };
+    match style {
+        STAT_STYLE_VANILLA if counter => write(ui, if right { row.x1 as f32 + STAT_GAP } else { row.x0 as f32 - STAT_GAP - tw }),
+        STAT_STYLE_NUMBER => {
+            // Ícone cheio (com o contorno, na vida e na fome) e o valor ao lado.
+            let (bg, full) = match part {
+                1 => (Some((16.0, 0.0)), (52.0, 0.0)),
+                2 => (Some((16.0, 27.0)), (52.0, 27.0)),
+                3 => (None, (34.0, 9.0)),
+                _ => (None, (16.0, 18.0)),
+            };
+            let ix = if right { row.x1 as f32 - 9.0 } else { row.x0 as f32 };
+            if let Some((u, v)) = bg {
+                ui.gui(ICONS, ix, y, u, v, 9.0, 9.0);
+            }
+            ui.gui(ICONS, ix, y, full.0, full.1, 9.0, 9.0);
+            write(ui, if right { ix - STAT_GAP - tw } else { ix + 9.0 + STAT_GAP });
+        }
+        STAT_STYLE_BAR => {
+            // A largura da linha cheia do Minecraft (10 ícones de 8 px + 1).
+            let bw = 81.0;
+            let bx = if right { (w / 2 + 91) as f32 - bw } else { (w / 2 - 91) as f32 };
+            ui.rect(bx, y, bw, 9.0, STAT_BAR_BG);
+            let fill = (bw * crate::hud_stats::stat_fraction(part, s)).round();
+            ui.rect(if right { bx + bw - fill } else { bx }, y, fill, 9.0, STAT_COLORS[part]);
+            write(ui, (bx + (bw - tw) / 2.0).floor());
+        }
+        _ => {}
+    }
+}
+
+/// Desfaz o que foi desenhado desde `mark` se cruzar `cover` (o painel do menu aberto). Devolve se desfez.
+pub fn hide_under(ui: &mut UiBatch, mark: mc_render::ui::UiMark, cover: Option<[f32; 4]>) -> bool {
+    let Some(c) = cover else { return false };
+    match ui.bbox_since(mark) {
+        Some(b) if b[0] < c[0] + c[2] && c[0] < b[0] + b[2] && b[1] < c[1] + c[3] && c[1] < b[1] + b[3] => {
+            ui.rollback(mark);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_render::ui::Font;
+
+    #[test]
+    fn barra_de_acao_centrada_com_metade_inteira_e_sem_sombra() {
+        let mut hud = Hud::default();
+        let mut ui = UiBatch::new(Font::fixed_width(6));
+        // Negrito: 6 + 1 = 7 de largura (ímpar). O Java desenha em 100 + (-7 / 2) = 97, não em 96,5.
+        hud.action_bar = Some(("\u{a7}la".into(), hud.ticks));
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        assert!(!ui.vertices.is_empty());
+        let x0 = ui.vertices.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min);
+        assert_eq!(x0, 97.0);
+        // Sem a cópia escura da sombra: só o branco do texto.
+        assert!(ui.vertices.iter().all(|v| v.color[..3] == [255, 255, 255]), "{:?}", ui.vertices.iter().map(|v| v.color).collect::<Vec<_>>());
+        // Some depois de 60 ticks.
+        hud.ticks += 61;
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        assert!(hud.action_bar.is_none());
+    }
 }

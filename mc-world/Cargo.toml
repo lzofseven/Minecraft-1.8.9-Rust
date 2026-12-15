@@ -9,6 +9,7 @@ mc-protocol = { path = "../mc-protocol" }
 bytemuck.workspace = true
 serde_json.workspace = true
 image.workspace = true
+foldhash.workspace = true
 
 [dev-dependencies]
 zip.workspace = true

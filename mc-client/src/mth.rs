@@ -41,6 +41,14 @@ pub fn floor(v: f64) -> i32 {
     v.floor() as i32
 }
 
+/// Número em [0, 1) que só depende de `(a, b)` (mistura do SplitMix64): sorteio reproduzível sem gerador,
+/// para efeitos que precisam dar o mesmo resultado a cada execução (testes, mundo de teste, Aura).
+pub fn hash01(a: u64, b: u64) -> f64 {
+    let mut z = a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// `(float)Math.PI`.
 pub const PI: f32 = std::f32::consts::PI;
 

@@ -1,0 +1,26 @@
+{
+  "escala": 0.55,
+  "sombra": 0.35,
+  "pecas": [
+    {"nome": "quadril", "visual": "bloco:minecraft:black_wool", "centro": [0, 0.28, -0.01], "tamanho": [0.7, 0.46, 0.6]},
+    {"nome": "corpo", "visual": "bloco:minecraft:black_wool", "centro": [0, 0.66, 0.01], "tamanho": [0.58, 0.44, 0.5]},
+    {"nome": "barriga", "visual": "bloco:minecraft:white_concrete", "centro": [0, 0.3, 0.3], "tamanho": [0.52, 0.4, 0.03]},
+    {"nome": "peito", "visual": "bloco:minecraft:white_concrete", "centro": [0, 0.62, 0.27], "tamanho": [0.42, 0.3, 0.03]},
+    {"nome": "nadadeira_e", "visual": "bloco:minecraft:black_concrete", "centro": [0.351, 0.516, -0.02], "tamanho": [0.07, 0.42, 0.24], "rot": [0, 0, 14], "pivo": [0.3, 0.72, -0.02], "grupo": "asa"},
+    {"nome": "nadadeira_d", "visual": "bloco:minecraft:black_concrete", "centro": [-0.351, 0.516, -0.02], "tamanho": [0.07, 0.42, 0.24], "rot": [0, 0, -14], "pivo": [-0.3, 0.72, -0.02], "grupo": "asa"},
+    {"nome": "pe_e", "visual": "bloco:minecraft:orange_concrete", "centro": [0.186, 0.03, 0.204], "tamanho": [0.2, 0.06, 0.38], "rot": [0, 14, 0], "pivo": [0.14, 0.03, 0.02], "grupo": "pe"},
+    {"nome": "pe_d", "visual": "bloco:minecraft:orange_concrete", "centro": [-0.186, 0.03, 0.204], "tamanho": [0.2, 0.06, 0.38], "rot": [0, -14, 0], "pivo": [-0.14, 0.03, 0.02], "grupo": "pe"},
+    {"nome": "cauda", "visual": "bloco:minecraft:black_concrete", "centro": [0, 0.11, -0.34], "tamanho": [0.22, 0.06, 0.14], "rot": [25, 0, 0], "pivo": [0, 0.11, -0.28]},
+    {"nome": "cachecol", "visual": "bloco:minecraft:cyan_wool", "centro": [0, 0.84, 0.01], "tamanho": [0.66, 0.13, 0.56], "grupo": "cachecol"},
+    {"nome": "ponta_cachecol", "visual": "bloco:minecraft:yellow_wool", "centro": [-0.2, 0.64, 0.31], "tamanho": [0.13, 0.3, 0.04], "rot": [0, 0, -6], "pivo": [-0.2, 0.79, 0.31], "grupo": "cachecol"},
+    {"nome": "ponta_costas", "visual": "bloco:minecraft:yellow_wool", "centro": [0.16, 0.63, -0.33], "tamanho": [0.13, 0.34, 0.04], "rot": [0, 0, 5], "pivo": [0.16, 0.8, -0.31], "grupo": "cachecol"},
+    {"nome": "bola", "visual": "bloco:minecraft:snow_block", "centro": [-0.41, 0.29, 0.04], "tamanho": [0.16, 0.16, 0.16], "pivo": [-0.3, 0.72, -0.02]},
+    {"nome": "cabeca", "osso": "cabeca", "visual": "bloco:minecraft:black_wool", "centro": [0, 0.21, 0], "tamanho": [0.52, 0.44, 0.48]},
+    {"nome": "rosto", "osso": "cabeca", "visual": "bloco:minecraft:white_concrete", "centro": [0, 0.17, 0.245], "tamanho": [0.42, 0.28, 0.03], "grupo": "rosto"},
+    {"nome": "olho_e", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [0.105, 0.19, 0.265], "tamanho": [0.08, 0.1, 0.02], "grupo": "olho"},
+    {"nome": "olho_d", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [-0.105, 0.19, 0.265], "tamanho": [0.08, 0.1, 0.02], "grupo": "olho"},
+    {"nome": "bico", "osso": "cabeca", "visual": "bloco:minecraft:orange_concrete", "centro": [0, 0.11, 0.32], "tamanho": [0.15, 0.08, 0.14], "pivo": [0, 0.11, 0.25], "grupo": "rosto"},
+    {"nome": "bochecha_e", "osso": "cabeca", "visual": "bloco:minecraft:pink_concrete", "centro": [0.17, 0.1, 0.262], "tamanho": [0.07, 0.04, 0.02], "grupo": "rosto"},
+    {"nome": "bochecha_d", "osso": "cabeca", "visual": "bloco:minecraft:pink_concrete", "centro": [-0.17, 0.1, 0.262], "tamanho": [0.07, 0.04, 0.02], "grupo": "rosto"}
+  ]
+}

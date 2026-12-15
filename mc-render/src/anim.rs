@@ -137,19 +137,19 @@ impl Sprite {
             return None;
         }
         let (a, b) = (&self.frames[i], &self.frames[k]);
-        self.blended = a
-            .iter()
-            .zip(b)
-            .map(|(la, lb)| {
-                la.chunks_exact(4)
-                    .zip(lb.chunks_exact(4))
-                    .flat_map(|(p, q)| {
-                        let m = |c: usize| (p[c] as f64 * d0 + q[c] as f64 * (1.0 - d0)) as u8;
-                        [m(0), m(1), m(2), p[3]]
-                    })
-                    .collect()
-            })
-            .collect();
+        // O mesmo buffer a cada tick: só aloca na primeira vez (ou se os quadros mudarem de tamanho).
+        if self.blended.len() != a.len() || self.blended.iter().zip(a).any(|(o, la)| o.len() != la.len()) {
+            self.blended = a.clone();
+        }
+        // `interpolateColor`: (int)(d0 * a + (1 - d0) * b). O d0 é o mesmo em todo pixel do tick, então os dois
+        // produtos saem de tabelas (os mesmos valores em f64, somados e truncados igual).
+        let (ta, tb): ([f64; 256], [f64; 256]) = (std::array::from_fn(|v| v as f64 * d0), std::array::from_fn(|v| v as f64 * (1.0 - d0)));
+        for ((out, la), lb) in self.blended.iter_mut().zip(a).zip(b) {
+            for ((o, p), q) in out.chunks_exact_mut(4).zip(la.chunks_exact(4)).zip(lb.chunks_exact(4)) {
+                let m = |c: usize| (ta[p[c] as usize] + tb[q[c] as usize]) as u8;
+                o.copy_from_slice(&[m(0), m(1), m(2), p[3]]);
+            }
+        }
         Some(&self.blended)
     }
 }
@@ -316,16 +316,14 @@ impl Animations {
         Self { sprites, compass: item(jar, "compass").map(Compass::new), clock: item(jar, "clock").map(Clock::new) }
     }
 
-    /// Um tick do jogo: tiles do atlas que mudam, com todos os mipmaps.
-    pub fn tick_blocks(&mut self) -> Vec<(u16, &[Vec<u8>])> {
-        let mut out = Vec::new();
+    /// Um tick do jogo: chama `muda` para cada tile do atlas que muda, com todos os mipmaps.
+    pub fn tick_blocks(&mut self, mut muda: impl FnMut(u16, &[Vec<u8>])) {
         for s in &mut self.sprites {
             let tile = s.tile;
             if let Some(levels) = s.update() {
-                out.push((tile, levels));
+                muda(tile, levels);
             }
         }
-        out
     }
 }
 
@@ -346,6 +344,23 @@ mod tests {
 
     fn sprite(frames: &[u8], meta: AnimMeta) -> Sprite {
         Sprite::new(0, frames.iter().map(|&v| solid(v)).collect(), meta)
+    }
+
+    #[test]
+    fn interpolacao_igual_a_conta_do_java_em_todo_pixel() {
+        // Dois quadros de 16x16 com todos os valores de 0 a 255 espalhados, frametime 7: a cada tick, cada canal é
+        // (int)(d0 * a + (1 - d0) * b) com d0 = 1 - tick / 7, e o alfa é o do primeiro quadro.
+        let quadro = |k: u32| (0..16 * 16 * 4).map(|i: u32| (i.wrapping_mul(2654435761).wrapping_add(k * 97) >> 13) as u8).collect::<Vec<u8>>();
+        let (a, b) = (quadro(1), quadro(2));
+        let mut s = Sprite::new(0, vec![a.clone(), b.clone()], AnimMeta { frame_time: 7, interpolate: true, frames: vec![(0, -1), (1, -1)] });
+        for tick in 1..7 {
+            let d0 = 1.0 - tick as f64 / 7.0;
+            let out = s.update().expect("interpolado").to_vec();
+            for (i, (&o, (&p, &q))) in out[0].iter().zip(a.iter().zip(&b)).enumerate() {
+                let esperado = if i % 4 == 3 { p } else { (d0 * p as f64 + (1.0 - d0) * q as f64) as u8 };
+                assert_eq!(o, esperado, "tick {tick}, byte {i}");
+            }
+        }
     }
 
     #[test]

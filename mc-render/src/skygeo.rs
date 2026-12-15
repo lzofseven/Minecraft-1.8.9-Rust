@@ -24,14 +24,103 @@ pub enum SkyTex {
     EndSky,
     Rain,
     Snow,
+    /// Textura de uma camada do céu do pacote (`CustomSky` do OptiFine), pelo índice do carregamento.
+    Custom(u8),
 }
 
-/// `tryBlendFuncSeparate`: Alpha = (770, 771, 1, 0), Additive = (770, 1, 1, 0).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl SkyTex {
+    /// Número estável da textura (as camadas do pacote vêm depois das fixas).
+    pub fn key(self) -> u64 {
+        match self {
+            SkyTex::White => 0,
+            SkyTex::Sun => 1,
+            SkyTex::Moon => 2,
+            SkyTex::Clouds => 3,
+            SkyTex::EndSky => 4,
+            SkyTex::Rain => 5,
+            SkyTex::Snow => 6,
+            SkyTex::Custom(i) => 7 + i as u64,
+        }
+    }
+}
+
+/// `tryBlendFuncSeparate`: Alpha = (770, 771, 1, 0), Additive = (770, 1, 1, 0). As outras são os
+/// `Blender.setupBlend` do OptiFine para as camadas do céu do pacote (`blendFunc` sem separar o alfa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SkyBlend {
     Opaque,
     Alpha,
     Additive,
+    /// `subtract`: (775, 0).
+    Subtract,
+    /// `multiply`: (774, 771).
+    Multiply,
+    /// `dodge`: (1, 1).
+    Dodge,
+    /// `burn`: (0, 769).
+    Burn,
+    /// `screen`: (1, 769).
+    Screen,
+    /// `overlay`: (774, 768).
+    Overlay,
+}
+
+impl SkyBlend {
+    /// O mais próximo entre os três dos pipelines de shaderpack (0 opaco, 1 alfa, 2 aditivo).
+    pub fn base(self) -> u8 {
+        match self {
+            SkyBlend::Opaque => 0,
+            SkyBlend::Alpha | SkyBlend::Multiply | SkyBlend::Burn | SkyBlend::Overlay => 1,
+            SkyBlend::Additive | SkyBlend::Subtract | SkyBlend::Dodge | SkyBlend::Screen => 2,
+        }
+    }
+}
+
+/// Uma camada do céu do pacote já avaliada neste quadro (`CustomSkyLayer.render`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyLayer {
+    pub tex: u8,
+    /// `blend`; `replace` é `Opaque` com o teste de alfa (`enableAlpha` + `disableBlend`).
+    pub blend: SkyBlend,
+    pub replace: bool,
+    /// Brilho de posição x clima x horário, de 0 a 1.
+    pub brightness: f32,
+    /// `rotate(360 * (dia + ângulo * speed), axis)` (identidade com `rotate=false`).
+    pub rotation: Mat4,
+}
+
+/// Cor do `GlStateManager.color` de cada `Blender.setupBlend` com o brilho `b`.
+fn layer_color(l: &SkyLayer) -> [f32; 4] {
+    let b = l.brightness;
+    match l.blend {
+        SkyBlend::Multiply => [b, b, b, b],
+        SkyBlend::Subtract | SkyBlend::Dodge | SkyBlend::Burn | SkyBlend::Screen | SkyBlend::Overlay => [b, b, b, 1.0],
+        _ => [1.0, 1.0, 1.0, b],
+    }
+}
+
+/// Faces do `CustomSkyLayer.render` (lado, giro extra sobre o `rotate(90, X) * rotate(-90, Z)`), na ordem do Java.
+const LAYER_SIDES: [(u8, f32, Vec3); 6] = [(4, 0.0, Vec3::X), (1, 90.0, Vec3::X), (0, -90.0, Vec3::X), (5, 90.0, Vec3::Z), (2, 180.0, Vec3::Z), (3, 270.0, Vec3::Z)];
+
+/// As seis faces de ±100 de uma camada (`renderSide`): a célula `lado % 3`, `lado / 3` da grade 3x2 da textura.
+fn layer_draw(l: &SkyLayer, out: &mut SkyList) {
+    let model = rot(-90.0, Vec3::Y) * l.rotation * rot(90.0, Vec3::X) * rot(-90.0, Vec3::Z);
+    let blend = if l.replace { SkyBlend::Opaque } else { l.blend };
+    let d = out.push(SkyTex::Custom(l.tex), blend, model);
+    d.alpha_test = l.replace;
+    let c = layer_color(l);
+    for (side, deg, axis) in LAYER_SIDES {
+        let m = rot(deg, axis);
+        let (tx, ty) = ((side % 3) as f32 / 3.0, (side / 3) as f32 / 2.0);
+        let p = |x: f32, z: f32| m.transform_point3(Vec3::new(x, -100.0, z)).to_array();
+        let third = 1.0 / 3.0;
+        d.quad([
+            v(p(-100.0, -100.0), [tx, ty], c),
+            v(p(-100.0, 100.0), [tx, ty + 0.5], c),
+            v(p(100.0, 100.0), [tx + third, ty + 0.5], c),
+            v(p(100.0, -100.0), [tx + third, ty], c),
+        ]);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -43,21 +132,82 @@ pub struct SkyDraw {
     pub depth_write: bool,
     pub color_write: bool,
     pub alpha_test: bool,
+    /// Descarta as faces de costas (`GL_CULL_FACE`, frente anti-horária). O `renderWorldPass` liga o cull antes
+    /// do `renderSky`; nuvens e chuva desligam (`disableCull`).
+    pub cull: bool,
     /// Multiplicador do plano distante da projeção (`farPlaneDistance * mul`): céu 2, nuvens 4, resto √2.
     pub far_mul: f32,
+    /// Plano distante mínimo: o céu usa o `clipDistance` do OptiFine, que não fica abaixo de 173 (a quina do cubo
+    /// de ±100 das camadas do pacote fica a √3 x 100).
+    pub min_far: f32,
     pub model: Mat4,
     /// Lista de triângulos (os quadrados do Java já vêm divididos em dois).
     pub verts: Vec<SkyVertex>,
+    /// Desenha os vértices do desenho anterior da lista (`verts` fica vazio): a segunda passada das nuvens fancy.
+    pub repeat_prev: bool,
 }
 
 impl SkyDraw {
     fn new(tex: SkyTex, blend: SkyBlend, model: Mat4) -> Self {
-        Self { tex, blend, fog: false, depth_test: false, depth_write: false, color_write: true, alpha_test: false, far_mul: 2.0, model, verts: Vec::new() }
+        Self { tex, blend, fog: false, depth_test: false, depth_write: false, color_write: true, alpha_test: false, cull: false, far_mul: 2.0, min_far: 0.0, model, verts: Vec::new(), repeat_prev: false }
+    }
+
+    /// Plano distante da projeção deste desenho com a distância de renderização `view_distance` (em blocos).
+    pub fn far(&self, view_distance: f32) -> f32 {
+        (view_distance * self.far_mul).max(self.min_far)
     }
 
     /// Quadrado na ordem de vértices do Java (GL_QUADS).
     pub fn quad(&mut self, v: [SkyVertex; 4]) {
         self.verts.extend_from_slice(&[v[0], v[1], v[2], v[0], v[2], v[3]]);
+    }
+}
+
+/// Desenhos do céu de um quadro, reaproveitados no quadro seguinte: `clear` guarda os `SkyDraw` e a memória dos
+/// vértices de cada um, então depois dos primeiros quadros montar o céu, as nuvens e a chuva não aloca.
+#[derive(Default)]
+pub struct SkyList {
+    draws: Vec<SkyDraw>,
+    len: usize,
+}
+
+impl SkyList {
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Próximo desenho, com os valores de `SkyDraw::new` e sem vértices.
+    pub fn push(&mut self, tex: SkyTex, blend: SkyBlend, model: Mat4) -> &mut SkyDraw {
+        if self.len == self.draws.len() {
+            self.draws.push(SkyDraw::new(tex, blend, model));
+        } else {
+            let d = &mut self.draws[self.len];
+            let mut verts = std::mem::take(&mut d.verts);
+            verts.clear();
+            *d = SkyDraw { verts, ..SkyDraw::new(tex, blend, model) };
+        }
+        self.len += 1;
+        &mut self.draws[self.len - 1]
+    }
+
+    pub fn as_slice(&self) -> &[SkyDraw] {
+        &self.draws[..self.len]
+    }
+
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, SkyDraw> {
+        self.draws[..self.len].iter_mut()
+    }
+
+    /// Fica só com os desenhos em que `keep` é verdadeiro, na mesma ordem; os outros voltam para a reserva.
+    pub fn retain(&mut self, keep: impl Fn(&SkyDraw) -> bool) {
+        let mut w = 0;
+        for r in 0..self.len {
+            if keep(&self.draws[r]) {
+                self.draws.swap(w, r);
+                w += 1;
+            }
+        }
+        self.len = w;
     }
 }
 
@@ -67,6 +217,12 @@ fn v(pos: [f32; 3], uv: [f32; 2], color: [f32; 4]) -> SkyVertex {
 
 fn rot(deg: f32, axis: Vec3) -> Mat4 {
     Mat4::from_axis_angle(axis, deg.to_radians())
+}
+
+/// `star_vertices`, calculado uma vez (o Java também monta as estrelas uma vez, no `starVBO`).
+fn stars() -> &'static [[f32; 3]] {
+    static S: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    S.get_or_init(star_vertices)
 }
 
 /// Vértices de `RenderGlobal.renderStars` (1500 tentativas, semente 10842).
@@ -107,12 +263,19 @@ pub fn star_vertices() -> Vec<[f32; 3]> {
     out
 }
 
-/// `RenderGlobal.renderSky(builder, y, flip)`: grade de quadrados 64x64 de -384 a 384.
-fn dome(y: f32, flip: bool, color: [f32; 4], d: &mut SkyDraw) {
-    let mut k = -384;
-    while k <= 384 {
-        let mut l = -384;
-        while l <= 384 {
+/// Lado da grade do céu: o OptiFine troca os ±384 fixos do vanilla por `(renderDistance / 64 + 1) * 64 + 64`,
+/// com `renderDistance` = chunks x 16 (divisão inteira), e refaz as listas quando a distância muda. Com 10 chunks
+/// dá 256: o plano do horizonte acaba antes do plano distante (320) e a borda dele aparece, como no OptiFine.
+pub fn sky_grid_half(render_distance_chunks: i32) -> i32 {
+    (render_distance_chunks.max(0) * 16 / 64 + 1) * 64 + 64
+}
+
+/// `RenderGlobal.renderSky(builder, y, flip)` do OptiFine: quadrados 64x64 de -h a h + 64.
+fn dome(y: f32, flip: bool, color: [f32; 4], half: i32, d: &mut SkyDraw) {
+    let mut k = -half;
+    while k <= half {
+        let mut l = -half;
+        while l <= half {
             let (mut f, mut f1) = (k as f32, (k + 64) as f32);
             if flip {
                 f1 = k as f32;
@@ -127,7 +290,7 @@ fn dome(y: f32, flip: bool, color: [f32; 4], d: &mut SkyDraw) {
 }
 
 /// Tudo que o céu consulta, já calculado pelo `sky.rs`.
-pub struct SkyFrame {
+pub struct SkyFrame<'a> {
     pub dimension: i32,
     pub surface: bool,
     pub sky_colored: bool,
@@ -139,11 +302,54 @@ pub struct SkyFrame {
     pub sunrise: Option<[f32; 4]>,
     /// `eyeY - world.getHorizon()`.
     pub eye_above_horizon: f64,
+    /// Distância de renderização em chunks (o tamanho da grade do céu, `sky_grid_half`).
+    pub render_distance: i32,
+    /// Camadas ativas do céu do pacote, em ordem, e se a dimensão tem alguma (`CustomSky.hasSkyLayers`:
+    /// então não há estrelas).
+    pub layers: &'a [SkyLayer],
+    pub has_layers: bool,
+    /// OptiFine `Config.isSkyEnabled` (domos de cima e de baixo), `isStarsEnabled` e `isSunMoonEnabled`
+    /// (sol, lua e o leque do pôr do sol). O plano preto abaixo do horizonte não depende de nenhum.
+    pub sky_on: bool,
+    pub stars_on: bool,
+    pub sun_moon_on: bool,
+    /// "Céu completo" (`lz_interface.ceuCompleto`): com camadas do pacote ativas, a caixa delas fica inteira também
+    /// abaixo do horizonte. Ver [`void_open`].
+    pub full_sky: bool,
 }
 
-/// `RenderGlobal.renderSky(pt, pass)`: todas as chamadas de desenho do céu, em ordem.
-pub fn sky_draws(f: &SkyFrame) -> Vec<SkyDraw> {
-    let mut out = Vec::new();
+/// Com o "Céu completo" e alguma camada do pacote ativa neste quadro, o céu abaixo do horizonte fica aberto: sem a
+/// caixa preta do vazio (o bloco `d0 < 0` do `renderSky`) e sem o plano escuro do horizonte (`glSkyList2`), que vêm
+/// depois das camadas e cobririam a metade de baixo delas. O PolyPatcher (`playerVoidRendering`) e o Smooth Skies
+/// 1.8.9 (`removeVoidBox`) já pulam a caixa preta; aqui o plano escuro também sai. Sem camada ativa (pacote sem céu,
+/// ou um que só tem camadas de noite, de dia) não há o que mostrar embaixo e tudo fica como no OptiFine. Com
+/// `ofSky` desligado o plano escuro já não existe; só a caixa preta sai.
+pub fn void_open(f: &SkyFrame) -> bool {
+    f.full_sky && !f.layers.is_empty()
+}
+
+/// `EntityRenderer.clipDistance` do OptiFine: `farPlaneDistance * 2`, nunca abaixo disto.
+pub const SKY_MIN_CLIP: f32 = 173.0;
+
+/// `RenderGlobal.renderSky(pt, pass)`: todas as chamadas de desenho do céu, em ordem, no fim de `out`. O OptiFine
+/// só chama o `renderSky` (céu do pacote e do End inclusive) com `ofSky`, `ofSunMoon` ou `ofStars` ligado.
+pub fn sky_draws(f: &SkyFrame, out: &mut SkyList) {
+    if !(f.sky_on || f.sun_moon_on || f.stars_on) {
+        return;
+    }
+    let first = out.len;
+    sky_draws_inner(f, out);
+    for d in &mut out.draws[first..out.len] {
+        d.min_far = SKY_MIN_CLIP;
+        // O `renderSky` roda com o cull ligado. Quase tudo nele já está de frente para o olho, mas o plano escuro
+        // (`glSkyList2`, virado para cima) passa para ACIMA do olho quando ele está abaixo do horizonte
+        // (`translate(0, -(d0 - 16), 0)` com d0 < 0) e aí mostra as costas: no OptiFine ele some e o céu do pacote
+        // aparece inteiro; sem o cull ele cobria o alto do céu com o degradê da névoa.
+        d.cull = true;
+    }
+}
+
+fn sky_draws_inner(f: &SkyFrame, out: &mut SkyList) {
     if f.dimension == 1 {
         // renderSkyEnd: seis faces com a textura do End, cor 40/255.
         let c = [40.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0];
@@ -156,32 +362,32 @@ pub fn sky_draws(f: &SkyFrame) -> Vec<SkyDraw> {
                 5 => rot(-90.0, Vec3::Z),
                 _ => Mat4::IDENTITY,
             };
-            let mut d = SkyDraw::new(SkyTex::EndSky, SkyBlend::Alpha, m);
-            d.quad([
+            out.push(SkyTex::EndSky, SkyBlend::Alpha, m).quad([
                 v([-100.0, -100.0, -100.0], [0.0, 0.0], c),
                 v([-100.0, -100.0, 100.0], [0.0, 16.0], c),
                 v([100.0, -100.0, 100.0], [16.0, 16.0], c),
                 v([100.0, -100.0, -100.0], [16.0, 0.0], c),
             ]);
-            out.push(d);
         }
-        return out;
+        return;
     }
     if !f.surface {
-        return out;
+        return;
     }
     let [r, g, b] = f.sky_color;
+    let half = sky_grid_half(f.render_distance);
     // Domo do céu, com neblina.
-    let mut d = SkyDraw::new(SkyTex::White, SkyBlend::Opaque, Mat4::IDENTITY);
-    d.fog = true;
-    dome(16.0, false, [r, g, b, 1.0], &mut d);
-    out.push(d);
+    if f.sky_on {
+        let d = out.push(SkyTex::White, SkyBlend::Opaque, Mat4::IDENTITY);
+        d.fog = true;
+        dome(16.0, false, [r, g, b, 1.0], half, d);
+    }
 
     // Nascer/pôr do sol: leque colorido.
-    if let Some(a) = f.sunrise {
+    if let Some(a) = f.sunrise.filter(|_| f.sun_moon_on) {
         let sgn = if sin(f.angle * PI * 2.0) < 0.0 { 180.0 } else { 0.0 };
         let m = rot(90.0, Vec3::X) * rot(sgn, Vec3::Z) * rot(90.0, Vec3::Z);
-        let mut d = SkyDraw::new(SkyTex::White, SkyBlend::Alpha, m);
+        let d = out.push(SkyTex::White, SkyBlend::Alpha, m);
         let center = v([0.0, 100.0, 0.0], [0.0; 2], [a[0], a[1], a[2], a[3]]);
         let rim = |l: i32| {
             let f21 = l as f32 * PI * 2.0 / 16.0;
@@ -191,44 +397,47 @@ pub fn sky_draws(f: &SkyFrame) -> Vec<SkyDraw> {
         for l in 0..16 {
             d.verts.extend_from_slice(&[center, rim(l), rim(l + 1)]);
         }
-        out.push(d);
+    }
+
+    // OptiFine: as camadas do céu do pacote entram aqui, depois do `rotate(-90, Y)` e antes do giro do sol.
+    for l in f.layers {
+        layer_draw(l, out);
     }
 
     // Sol, lua e estrelas (mesma rotação), aditivos.
     let m = rot(-90.0, Vec3::Y) * rot(f.angle * 360.0, Vec3::X);
     let a = 1.0 - f.rain;
-    let mut sun = SkyDraw::new(SkyTex::Sun, SkyBlend::Additive, m);
     let s = 30.0;
     let w = [1.0, 1.0, 1.0, a];
-    sun.quad([v([-s, 100.0, -s], [0.0, 0.0], w), v([s, 100.0, -s], [1.0, 0.0], w), v([s, 100.0, s], [1.0, 1.0], w), v([-s, 100.0, s], [0.0, 1.0], w)]);
-    out.push(sun);
-    let mut moon = SkyDraw::new(SkyTex::Moon, SkyBlend::Additive, m);
-    let s = 20.0;
-    let (k, i1) = (f.moon_phase % 4, f.moon_phase / 4 % 2);
-    let (u0, v0) = (k as f32 / 4.0, i1 as f32 / 2.0);
-    let (u1, v1) = ((k + 1) as f32 / 4.0, (i1 + 1) as f32 / 2.0);
-    moon.quad([v([-s, -100.0, s], [u1, v1], w), v([s, -100.0, s], [u0, v1], w), v([s, -100.0, -s], [u0, v0], w), v([-s, -100.0, -s], [u1, v0], w)]);
-    out.push(moon);
+    if f.sun_moon_on {
+        out.push(SkyTex::Sun, SkyBlend::Additive, m).quad([v([-s, 100.0, -s], [0.0, 0.0], w), v([s, 100.0, -s], [1.0, 0.0], w), v([s, 100.0, s], [1.0, 1.0], w), v([-s, 100.0, s], [0.0, 1.0], w)]);
+        let s = 20.0;
+        let (k, i1) = (f.moon_phase % 4, f.moon_phase / 4 % 2);
+        let (u0, v0) = (k as f32 / 4.0, i1 as f32 / 2.0);
+        let (u1, v1) = ((k + 1) as f32 / 4.0, (i1 + 1) as f32 / 2.0);
+        out.push(SkyTex::Moon, SkyBlend::Additive, m).quad([v([-s, -100.0, s], [u1, v1], w), v([s, -100.0, s], [u0, v1], w), v([s, -100.0, -s], [u0, v0], w), v([-s, -100.0, -s], [u1, v0], w)]);
+    }
     let sb = f.star_brightness * a;
-    if sb > 0.0 {
+    if sb > 0.0 && f.stars_on && !f.has_layers {
         let c = [sb, sb, sb, sb];
-        let mut st = SkyDraw::new(SkyTex::White, SkyBlend::Additive, m);
-        for q in star_vertices().chunks(4) {
+        let st = out.push(SkyTex::White, SkyBlend::Additive, m);
+        for q in stars().chunks(4) {
             st.quad([v(q[0], [0.0; 2], c), v(q[1], [0.0; 2], c), v(q[2], [0.0; 2], c), v(q[3], [0.0; 2], c)]);
         }
-        out.push(st);
     }
 
+    if void_open(f) {
+        return;
+    }
     // Abaixo do horizonte: plano preto e caixa escura quando o olho está abaixo de 63.
     let d0 = f.eye_above_horizon;
     let black = [0.0, 0.0, 0.0, 1.0];
     if d0 < 0.0 {
-        let mut d = SkyDraw::new(SkyTex::White, SkyBlend::Opaque, Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0)));
+        let d = out.push(SkyTex::White, SkyBlend::Opaque, Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0)));
         d.fog = true;
-        dome(-16.0, true, black, &mut d);
-        out.push(d);
+        dome(-16.0, true, black, half, d);
         let f19 = -((d0 + 65.0) as f32);
-        let mut d = SkyDraw::new(SkyTex::White, SkyBlend::Opaque, Mat4::IDENTITY);
+        let d = out.push(SkyTex::White, SkyBlend::Opaque, Mat4::IDENTITY);
         d.fog = true;
         let p = |x: f32, y: f32, z: f32| v([x, y, z], [0.0; 2], black);
         d.quad([p(-1.0, f19, 1.0), p(1.0, f19, 1.0), p(1.0, -1.0, 1.0), p(-1.0, -1.0, 1.0)]);
@@ -236,14 +445,13 @@ pub fn sky_draws(f: &SkyFrame) -> Vec<SkyDraw> {
         d.quad([p(1.0, -1.0, -1.0), p(1.0, -1.0, 1.0), p(1.0, f19, 1.0), p(1.0, f19, -1.0)]);
         d.quad([p(-1.0, f19, -1.0), p(-1.0, f19, 1.0), p(-1.0, -1.0, 1.0), p(-1.0, -1.0, -1.0)]);
         d.quad([p(-1.0, -1.0, -1.0), p(-1.0, -1.0, 1.0), p(1.0, -1.0, 1.0), p(1.0, -1.0, -1.0)]);
-        out.push(d);
     }
-    let c = if f.sky_colored { [r * 0.2 + 0.04, g * 0.2 + 0.04, b * 0.6 + 0.1, 1.0] } else { [r, g, b, 1.0] };
-    let mut d = SkyDraw::new(SkyTex::White, SkyBlend::Opaque, Mat4::from_translation(Vec3::new(0.0, -((d0 - 16.0) as f32), 0.0)));
-    d.fog = true;
-    dome(-16.0, true, c, &mut d);
-    out.push(d);
-    out
+    if f.sky_on {
+        let c = if f.sky_colored { [r * 0.2 + 0.04, g * 0.2 + 0.04, b * 0.6 + 0.1, 1.0] } else { [r, g, b, 1.0] };
+        let d = out.push(SkyTex::White, SkyBlend::Opaque, Mat4::from_translation(Vec3::new(0.0, -((d0 - 16.0) as f32), 0.0)));
+        d.fog = true;
+        dome(-16.0, true, c, half, d);
+    }
 }
 
 /// Dados das nuvens (`renderClouds`).
@@ -261,9 +469,9 @@ pub struct CloudFrame {
     pub z: f64,
 }
 
-pub fn cloud_draws(c: &CloudFrame) -> Vec<SkyDraw> {
+/// `renderClouds`: os desenhos das nuvens no fim de `out`.
+pub fn cloud_draws(c: &CloudFrame, out: &mut SkyList) {
     let [r, g, b] = c.color;
-    let mut out = Vec::new();
     let f3 = c.cloud_height - c.eye_y + 0.33;
     if c.mode != 2 {
         let f10 = 4.8828125E-4f32;
@@ -275,7 +483,7 @@ pub fn cloud_draws(c: &CloudFrame) -> Vec<SkyDraw> {
         d1 -= (l * 2048) as f64;
         let f8 = (d0 * 4.8828125E-4) as f32;
         let f9 = (d1 * 4.8828125E-4) as f32;
-        let mut d = SkyDraw::new(SkyTex::Clouds, SkyBlend::Alpha, Mat4::IDENTITY);
+        let d = out.push(SkyTex::Clouds, SkyBlend::Alpha, Mat4::IDENTITY);
         d.fog = true;
         d.depth_test = true;
         d.depth_write = true;
@@ -297,8 +505,7 @@ pub fn cloud_draws(c: &CloudFrame) -> Vec<SkyDraw> {
             }
             i1 += 32;
         }
-        out.push(d);
-        return out;
+        return;
     }
     // Fancy: caixas de 12x4x12 blocos; duas passagens (profundidade e cor).
     let d0 = (c.x + c.ticks * 0.029999999329447746) / 12.0;
@@ -317,7 +524,10 @@ pub fn cloud_draws(c: &CloudFrame) -> Vec<SkyDraw> {
     let f19 = (d1 - d1.floor()) as f32;
     let f20 = (d2 - d2.floor()) as f32;
     let eps = 9.765625E-4f32;
-    let mut verts: Vec<SkyVertex> = Vec::new();
+    // Duas passadas com os mesmos vértices: só profundidade e depois cor (a segunda repete os da primeira).
+    let first = out.push(SkyTex::Clouds, SkyBlend::Alpha, Mat4::IDENTITY);
+    first.color_write = false;
+    let verts = &mut first.verts;
     // As posições já levam a escala (12, 1, 12) do `GlStateManager.scale`.
     let mut q = |p: [[f32; 3]; 4], uv: [[f32; 2]; 4], col: [f32; 3]| {
         let c4 = [col[0], col[1], col[2], 0.8];
@@ -398,18 +608,16 @@ pub fn cloud_draws(c: &CloudFrame) -> Vec<SkyDraw> {
             }
         }
     }
-    for pass in 0..2 {
-        let mut d = SkyDraw::new(SkyTex::Clouds, SkyBlend::Alpha, Mat4::IDENTITY);
+    let second = out.push(SkyTex::Clouds, SkyBlend::Alpha, Mat4::IDENTITY);
+    second.repeat_prev = true;
+    let n = out.len;
+    for d in &mut out.draws[n - 2..n] {
         d.fog = true;
         d.depth_test = true;
         d.depth_write = true;
-        d.color_write = pass == 1;
         d.alpha_test = true;
         d.far_mul = 4.0;
-        d.verts = verts.clone();
-        out.push(d);
     }
-    out
 }
 
 /// O que `EntityRenderer.renderRainSnow` pergunta ao mundo.
@@ -457,11 +665,11 @@ fn rain_coords() -> &'static [(f32, f32); 1024] {
 
 /// `EntityRenderer.renderRainSnow`: quadrados de chuva e neve ao redor do jogador. A geometria sai
 /// relativa aos pés (o `setTranslation(-d0, -d1, -d2)` do Java); o chamador aplica o deslocamento da câmera.
-/// Devolve no máximo dois desenhos (chuva e neve), nessa ordem.
-pub fn weather_draws(f: &WeatherFrame, world: &dyn WeatherWorld) -> Vec<SkyDraw> {
+/// Põe no fim de `out` no máximo dois desenhos (chuva e neve), nessa ordem, só os que têm vértices.
+pub fn weather_draws(f: &WeatherFrame, world: &dyn WeatherWorld, out: &mut SkyList) {
     let strength = f.strength;
     if strength <= 0.0 {
-        return Vec::new();
+        return;
     }
     let (i, j, k) = (f.pos[0].floor() as i32, f.pos[1].floor() as i32, f.pos[2].floor() as i32);
     let l = f.feet[1].floor() as i32;
@@ -469,9 +677,11 @@ pub fn weather_draws(f: &WeatherFrame, world: &dyn WeatherWorld) -> Vec<SkyDraw>
     let f1 = f.ticks as f32 + f.pt;
     let coords = rain_coords();
     let mut rng = JRandom::new(0);
-    let mut rain = SkyDraw::new(SkyTex::Rain, SkyBlend::Alpha, Mat4::IDENTITY);
-    let mut snow = SkyDraw::new(SkyTex::Snow, SkyBlend::Alpha, Mat4::IDENTITY);
-    for d in [&mut rain, &mut snow] {
+    let at = out.len;
+    out.push(SkyTex::Rain, SkyBlend::Alpha, Mat4::IDENTITY);
+    out.push(SkyTex::Snow, SkyBlend::Alpha, Mat4::IDENTITY);
+    let [rain, snow] = &mut out.draws[at..at + 2] else { unreachable!() };
+    for d in [&mut *rain, &mut *snow] {
         d.fog = true;
         d.depth_test = true;
         d.alpha_test = true;
@@ -555,5 +765,367 @@ pub fn weather_draws(f: &WeatherFrame, world: &dyn WeatherWorld) -> Vec<SkyDraw>
             }
         }
     }
-    [rain, snow].into_iter().filter(|d| !d.verts.is_empty()).collect()
+    // Sem chuva ou sem neve por perto: o desenho vazio sai da lista (os de antes de `at` ficam como estão).
+    let mut w = at;
+    for r in at..at + 2 {
+        if !out.draws[r].verts.is_empty() {
+            out.draws.swap(w, r);
+            w += 1;
+        }
+    }
+    out.len = w;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn soma(draws: &[SkyDraw]) -> (usize, f64) {
+        let mut s = 0f64;
+        let mut n = 0;
+        for (i, d) in draws.iter().enumerate() {
+            let k = (i + 1) as f64;
+            // A passada repetida conta com os vértices do desenho anterior, como antes da lista.
+            let verts = if d.repeat_prev { &draws[i - 1].verts } else { &d.verts };
+            s += k * (d.tex.key() as f64 + 3.0 * d.blend as u8 as f64 + 5.0 * d.fog as u8 as f64 + 7.0 * d.color_write as u8 as f64 + 11.0 * d.depth_write as u8 as f64 + d.far_mul as f64);
+            s += k * d.model.to_cols_array().iter().map(|v| *v as f64).sum::<f64>();
+            for (j, v) in verts.iter().enumerate() {
+                let w = 1.0 + (j % 7) as f64;
+                s += w * (v.pos[0] as f64 + 2.0 * v.pos[1] as f64 + 3.0 * v.pos[2] as f64 + 5.0 * v.uv[0] as f64 + 7.0 * v.uv[1] as f64 + 11.0 * v.color[0] as f64 + 13.0 * v.color[1] as f64 + 17.0 * v.color[2] as f64 + 19.0 * v.color[3] as f64);
+                n += 1;
+            }
+        }
+        (n, s)
+    }
+
+    struct Mundo;
+    impl WeatherWorld for Mundo {
+        fn biome(&self, x: i32, _z: i32) -> u8 {
+            if x % 3 == 0 { 12 } else { 1 }
+        }
+        fn precipitation_height(&self, x: i32, z: i32) -> i32 {
+            60 + (x + z).rem_euclid(5)
+        }
+        fn light(&self, x: i32, _y: i32, z: i32) -> (u8, u8) {
+            ((x.rem_euclid(16)) as u8, (z.rem_euclid(16)) as u8)
+        }
+    }
+
+    /// Somas da geometria gerada antes da `SkyList` (um `Vec` novo por quadro): a lista tem que dar o mesmo.
+    const ESPERADO: [(&str, usize, f64); 11] = [
+        ("ceu dia", 2040, 1367331.0269881017),
+        ("ceu noite", 6720, 1720377.0703707947),
+        ("ceu por", 2088, 1384381.3106453973),
+        ("ceu baixo", 3084, 1885007.7252004272),
+        ("ceu end", 36, -5783.647032497369),
+        ("nuvem rapidas", 1536, 1051819.0381779373),
+        ("nuvem fancy", 16128, 38128638.18902022),
+        ("nuvem fancy_dentro", 16896, 31939593.444711745),
+        ("nuvem fancy_cima", 16128, 29151591.94013107),
+        ("tempo chuva_rapida", 720, 459531.82889320375),
+        ("tempo chuva_fancy", 2640, 1810680.144297697),
+    ];
+
+    /// Cada caso numa lista que já foi usada pelo caso anterior.
+    fn casos(l: &mut SkyList) -> Vec<(String, usize, f64)> {
+        let mut out = Vec::new();
+        let base = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.1, rain: 0.2, star_brightness: 0.0, moon_phase: 3, sunrise: None, eye_above_horizon: 5.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let casos = [
+            ("dia", SkyFrame { ..base }),
+            ("noite", SkyFrame { angle: 0.5, star_brightness: 0.4, ..base }),
+            ("por", SkyFrame { angle: 0.24, sunrise: Some([1.0, 0.5, 0.2, 0.8]), ..base }),
+            ("baixo", SkyFrame { eye_above_horizon: -20.0, sky_colored: false, ..base }),
+            ("end", SkyFrame { dimension: 1, ..base }),
+        ];
+        // A mesma lista em todos os casos: o que sobrou do caso anterior não pode vazar.
+        for (nome, f) in casos {
+            l.clear();
+            sky_draws(&f, l);
+            let (n, s) = soma(l.as_slice());
+            out.push((format!("ceu {nome}"), n, s));
+        }
+        for (nome, mode, eye) in [("rapidas", 1u8, 70.0f32), ("fancy", 2, 70.0), ("fancy_dentro", 2, 129.0), ("fancy_cima", 2, 140.0)] {
+            let c = CloudFrame { mode, color: [0.9, 0.8, 0.7], eye_y: eye, cloud_height: 128.0, ticks: 1234.5, x: 100.25, z: -37.5 };
+            l.clear();
+            cloud_draws(&c, l);
+            let (n, s) = soma(l.as_slice());
+            out.push((format!("nuvem {nome}"), n, s));
+        }
+        let lightmap: Vec<[u8; 3]> = (0..256).map(|i| [i as u8, (255 - i) as u8, (i * 3 % 256) as u8]).collect();
+        for (nome, fancy) in [("chuva_rapida", false), ("chuva_fancy", true)] {
+            let lm: &[[u8; 3]; 256] = lightmap.as_slice().try_into().unwrap();
+            let f = WeatherFrame { strength: 0.7, fancy, ticks: 777, pt: 0.3, pos: [10.3, 64.0, -5.6], feet: [10.3, 64.0, -5.6], lightmap: lm };
+            l.clear();
+            weather_draws(&f, &Mundo, l);
+            let (n, s) = soma(l.as_slice());
+            out.push((format!("tempo {nome}"), n, s));
+        }
+        out
+    }
+
+    /// Triângulos de costas para o olho (na altura dos olhos sobre a origem do céu), na convenção do
+    /// `GL_CULL_FACE` (frente anti-horária): os que o cull do `renderSky` tira.
+    fn de_costas(d: &SkyDraw) -> usize {
+        let eye = Vec3::new(0.0, 1.62, 0.0);
+        d.verts.chunks(3).filter(|t| {
+            let [a, b, c] = [0, 1, 2].map(|i| d.model.transform_point3(Vec3::from(t[i].pos)));
+            (b - a).cross(c - a).dot(eye - a) <= 0.0
+        }).count()
+    }
+
+    #[test]
+    fn grade_do_ceu_pelo_tamanho_do_optifine() {
+        // (renderDistance / 64 + 1) * 64 + 64, renderDistance = chunks * 16, divisão inteira.
+        let casos = [(2, 128), (3, 128), (4, 192), (8, 256), (10, 256), (12, 320), (16, 384), (32, 640)];
+        for (rd, h) in casos {
+            assert_eq!(sky_grid_half(rd), h, "{rd} chunks");
+        }
+        // Com 10 chunks (o Lohan) o domo e o plano escuro vão de -256 a 320 e cabem no plano distante de 320
+        // na direção do olhar só até a borda: a grade antiga (±384) passava dele.
+        let f = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.25, rain: 0.0, star_brightness: 0.0, moon_phase: 0, sunrise: None, eye_above_horizon: 30.0, render_distance: 10, layers: &[], has_layers: false, sky_on: true, stars_on: false, sun_moon_on: false, full_sky: false };
+        let mut l = SkyList::default();
+        sky_draws(&f, &mut l);
+        for d in [&l.as_slice()[0], l.as_slice().last().unwrap()] {
+            let xs = d.verts.iter().map(|v| v.pos[0]);
+            let (min, max) = xs.fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+            assert_eq!((min, max), (-256.0, 320.0));
+            assert_eq!(d.verts.len(), 9 * 9 * 6);
+        }
+    }
+
+    #[test]
+    fn ceu_vanilla_continua_inteiro_com_o_cull() {
+        // O cull do renderSky só pode tirar o plano escuro quando ele passa para cima do olho (e a caixa preta do
+        // vazio, que já fica de costas no Java): domo, sol, lua, estrelas, leque do pôr do sol e o End ficam.
+        let base = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.1, rain: 0.0, star_brightness: 0.0, moon_phase: 3, sunrise: None, eye_above_horizon: 5.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let casos = [
+            SkyFrame { ..base },
+            SkyFrame { angle: 0.5, star_brightness: 0.4, ..base },
+            SkyFrame { angle: 0.24, sunrise: Some([1.0, 0.5, 0.2, 0.8]), ..base },
+            SkyFrame { angle: 0.76, sunrise: Some([1.0, 0.5, 0.2, 0.8]), eye_above_horizon: -20.0, ..base },
+            SkyFrame { dimension: 1, ..base },
+        ];
+        let mut l = SkyList::default();
+        for f in casos {
+            l.clear();
+            sky_draws(&f, &mut l);
+            let draws = l.as_slice();
+            assert!(draws.iter().all(|d| d.cull));
+            let n = if f.dimension == 0 && f.eye_above_horizon < 0.0 { draws.len() - 2 } else { draws.len() };
+            // Acima do horizonte o plano escuro fica abaixo do olho e também é de frente.
+            for (i, d) in draws[..n].iter().enumerate() {
+                assert_eq!(de_costas(d), 0, "desenho {i} ({:?}) perderia faces com o cull", d.tex);
+            }
+        }
+    }
+
+    #[test]
+    fn geometria_igual_a_de_antes_da_lista_reaproveitada() {
+        let mut l = SkyList::default();
+        // Duas voltas: na segunda a lista já vem cheia de desenhos e vértices de outros casos.
+        for _ in 0..2 {
+            let got = casos(&mut l);
+            assert_eq!(got.len(), ESPERADO.len());
+            for ((nome, n, s), (en, ec, es)) in got.iter().zip(ESPERADO) {
+                assert_eq!((nome.as_str(), *n), (en, ec));
+                assert!((s - es).abs() < 1e-6 * es.abs().max(1.0), "{nome}: {s} != {es}");
+            }
+        }
+    }
+
+    #[test]
+    fn lista_nao_realoca_depois_do_primeiro_quadro() {
+        let f = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.5, rain: 0.0, star_brightness: 0.5, moon_phase: 0, sunrise: None, eye_above_horizon: -3.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let c = CloudFrame { mode: 2, color: [1.0; 3], eye_y: 70.0, cloud_height: 128.0, ticks: 10.0, x: 0.0, z: 0.0 };
+        let mut l = SkyList::default();
+        let quadro = |l: &mut SkyList| {
+            l.clear();
+            sky_draws(&f, l);
+            cloud_draws(&c, l);
+            l.as_slice().iter().map(|d| (d.verts.as_ptr() as usize, d.verts.capacity())).collect::<Vec<_>>()
+        };
+        let primeiro = quadro(&mut l);
+        assert_eq!(quadro(&mut l), primeiro);
+    }
+
+    fn layer(blend: SkyBlend, replace: bool, brightness: f32) -> SkyLayer {
+        SkyLayer { tex: 2, blend, replace, brightness, rotation: Mat4::IDENTITY }
+    }
+
+    #[test]
+    fn camada_do_pacote_e_um_cubo_com_a_grade_3x2() {
+        let mut l = SkyList::default();
+        layer_draw(&layer(SkyBlend::Additive, false, 0.5), &mut l);
+        let d = &l.as_slice()[0];
+        assert_eq!((d.tex, d.blend, d.alpha_test, d.fog), (SkyTex::Custom(2), SkyBlend::Additive, false, false));
+        assert_eq!(d.verts.len(), 6 * 6);
+        // Cada face fica numa célula de 1/3 x 1/2 e todos os vértices estão na casca do cubo de 100.
+        for (f, q) in d.verts.chunks(6).enumerate() {
+            let side = LAYER_SIDES[f].0;
+            let (tx, ty) = ((side % 3) as f32 / 3.0, (side / 3) as f32 / 2.0);
+            for v in q {
+                assert!(v.uv[0] >= tx - 1e-6 && v.uv[0] <= tx + 1.0 / 3.0 + 1e-6 && v.uv[1] >= ty - 1e-6 && v.uv[1] <= ty + 0.5 + 1e-6, "face {side}: {:?}", v.uv);
+                let p = Vec3::from(v.pos);
+                assert!((p.abs().max_element() - 100.0).abs() < 1e-3, "{p:?}");
+                // add: cor branca com o alfa = brilho.
+                assert_eq!(v.color, [1.0, 1.0, 1.0, 0.5]);
+            }
+        }
+        // As seis faces cobrem as seis direções (uma por eixo e sinal).
+        let mut dirs: Vec<(usize, bool)> = d.verts.chunks(6).map(|q| {
+            let c = q.iter().fold(Vec3::ZERO, |a, v| a + Vec3::from(v.pos)) / 6.0;
+            let m = c.abs().max_element();
+            let i = (0..3).find(|&i| (c[i].abs() - m).abs() < 1e-3).unwrap();
+            (i, c[i] > 0.0)
+        }).collect();
+        dirs.sort();
+        dirs.dedup();
+        assert_eq!(dirs.len(), 6);
+    }
+
+    #[test]
+    fn grade_do_skybox_na_orientacao_do_doc_do_optifine() {
+        // doc/images/skybox.png do OptiFine: 0 baixo, 1 cima, 2 sul / 3 oeste, 4 norte, 5 leste; as laterais em
+        // pé (topo da célula para cima) e o "N" no topo da célula de baixo e no pé da célula de cima.
+        let mut l = SkyList::default();
+        layer_draw(&layer(SkyBlend::Additive, false, 1.0), &mut l);
+        let d = &l.as_slice()[0];
+        let world = |v: &SkyVertex| d.model.transform_point3(Vec3::from(v.pos));
+        let want = [(0u8, Vec3::NEG_Y), (1, Vec3::Y), (2, Vec3::Z), (3, Vec3::NEG_X), (4, Vec3::NEG_Z), (5, Vec3::X)];
+        for (f, q) in d.verts.chunks(6).enumerate() {
+            let side = LAYER_SIDES[f].0;
+            let c = q.iter().map(world).fold(Vec3::ZERO, |a, p| a + p) / 6.0;
+            let dir = want.iter().find(|w| w.0 == side).unwrap().1;
+            assert!((c.normalize() - dir).length() < 1e-4, "lado {side}: {c:?}");
+            let ty = (side / 3) as f32 / 2.0;
+            // Média da borda de cima (v = ty) e da de baixo (v = ty + 0,5) da célula.
+            let edge = |v0: f32| {
+                let e: Vec<Vec3> = q.iter().filter(|v| (v.uv[1] - v0).abs() < 1e-6).map(world).collect();
+                e.iter().fold(Vec3::ZERO, |a, p| a + *p) / e.len() as f32
+            };
+            let (top, bottom) = (edge(ty), edge(ty + 0.5));
+            match side {
+                2..=5 => assert!(top.y > bottom.y + 100.0, "lateral {side} de cabeça para baixo"),
+                0 => assert!(top.z < bottom.z - 100.0, "o N do fundo aponta para o norte"),
+                _ => assert!(bottom.z < top.z - 100.0, "o N do topo aponta para o norte"),
+            }
+        }
+    }
+
+    #[test]
+    fn blends_do_optifine_como_o_blender() {
+        let mut l = SkyList::default();
+        layer_draw(&layer(SkyBlend::Opaque, true, 0.3), &mut l);
+        layer_draw(&layer(SkyBlend::Multiply, false, 0.3), &mut l);
+        layer_draw(&layer(SkyBlend::Screen, false, 0.3), &mut l);
+        let d = l.as_slice();
+        // replace: sem mistura, com o teste de alfa (some quando o brilho cai a 0,1 ou menos).
+        assert_eq!((d[0].blend, d[0].alpha_test, d[0].verts[0].color), (SkyBlend::Opaque, true, [1.0, 1.0, 1.0, 0.3]));
+        assert_eq!(d[1].verts[0].color, [0.3, 0.3, 0.3, 0.3]);
+        assert_eq!(d[2].verts[0].color, [0.3, 0.3, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn chaves_do_optifine_nos_pontos_do_render_sky() {
+        let base = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.24, rain: 0.0, star_brightness: 0.5, moon_phase: 0, sunrise: Some([1.0, 0.5, 0.2, 0.8]), eye_above_horizon: -20.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let tipos = |f: &SkyFrame| {
+            let mut l = SkyList::default();
+            sky_draws(f, &mut l);
+            l.as_slice().iter().map(|d| (d.tex, d.blend)).collect::<Vec<_>>()
+        };
+        use SkyBlend::*;
+        use SkyTex::*;
+        let todos = tipos(&base);
+        assert_eq!(todos, [(White, Opaque), (White, Alpha), (Sun, Additive), (Moon, Additive), (White, Additive), (White, Opaque), (White, Opaque), (White, Opaque)]);
+        // ofSky:false (o do Lohan): sem os dois domos; o pôr do sol, o sol, a lua, as estrelas e o preto de baixo ficam.
+        assert_eq!(tipos(&SkyFrame { sky_on: false, ..base }), [(White, Alpha), (Sun, Additive), (Moon, Additive), (White, Additive), (White, Opaque), (White, Opaque)]);
+        // ofSunMoon:false leva o leque do pôr do sol junto; ofStars:false só as estrelas.
+        assert_eq!(tipos(&SkyFrame { sun_moon_on: false, ..base }), [(White, Opaque), (White, Additive), (White, Opaque), (White, Opaque), (White, Opaque)]);
+        assert_eq!(tipos(&SkyFrame { stars_on: false, ..base }).len(), todos.len() - 1);
+        // As três desligadas: o OptiFine nem chama o renderSky (nem céu do pacote nem End).
+        let nada = SkyFrame { sky_on: false, stars_on: false, sun_moon_on: false, ..base };
+        assert!(tipos(&nada).is_empty());
+        let ls = [layer(SkyBlend::Additive, false, 1.0)];
+        assert!(tipos(&SkyFrame { layers: &ls, has_layers: true, ..nada }).is_empty());
+        assert!(tipos(&SkyFrame { dimension: 1, ..nada }).is_empty());
+    }
+
+    #[test]
+    fn ceu_nunca_corta_antes_de_173() {
+        let f = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.25, rain: 0.0, star_brightness: 0.0, moon_phase: 0, sunrise: None, eye_above_horizon: 5.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let mut l = SkyList::default();
+        sky_draws(&f, &mut l);
+        // 4 chunks (64 blocos): 128 cortaria a quina do cubo (173); 16 chunks: 512.
+        assert!(l.as_slice().iter().all(|d| d.far(64.0) == SKY_MIN_CLIP && d.far(256.0) == 512.0));
+        // Nuvens e chuva seguem o próprio multiplicador.
+        let c = CloudFrame { mode: 1, color: [1.0; 3], eye_y: 70.0, cloud_height: 128.0, ticks: 0.0, x: 0.0, z: 0.0 };
+        let mut n = SkyList::default();
+        cloud_draws(&c, &mut n);
+        assert!(n.as_slice().iter().all(|d| d.far(64.0) == 64.0 * d.far_mul));
+    }
+
+    #[test]
+    fn com_camadas_do_pacote_nao_ha_estrelas() {
+        let base = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.0; 3], angle: 0.5, rain: 0.0, star_brightness: 0.5, moon_phase: 0, sunrise: None, eye_above_horizon: 5.0, render_distance: 16, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let stars = |f: &SkyFrame| {
+            let mut l = SkyList::default();
+            sky_draws(f, &mut l);
+            l.as_slice().iter().filter(|d| d.tex == SkyTex::White && d.blend == SkyBlend::Additive).count()
+        };
+        assert_eq!(stars(&base), 1);
+        // Com a dimensão tendo camadas (mesmo nenhuma ativa agora), o OptiFine pula o renderStars.
+        assert_eq!(stars(&SkyFrame { has_layers: true, ..base }), 0);
+        // A camada entra antes do sol.
+        let ls = [layer(SkyBlend::Additive, false, 1.0)];
+        let mut l = SkyList::default();
+        sky_draws(&SkyFrame { layers: &ls, has_layers: true, ..base }, &mut l);
+        let texs: Vec<SkyTex> = l.as_slice().iter().map(|d| d.tex).collect();
+        let (c, s) = (texs.iter().position(|t| *t == SkyTex::Custom(2)).unwrap(), texs.iter().position(|t| *t == SkyTex::Sun).unwrap());
+        assert!(c < s, "{texs:?}");
+    }
+
+    #[test]
+    fn ceu_completo_so_tira_o_que_vem_depois_das_camadas() {
+        let ls = [layer(SkyBlend::Opaque, true, 1.0)];
+        let base = SkyFrame { dimension: 0, surface: true, sky_colored: true, sky_color: [0.4, 0.6, 1.0], angle: 0.1, rain: 0.0, star_brightness: 0.4, moon_phase: 3, sunrise: None, eye_above_horizon: 5.0, render_distance: 10, layers: &[], has_layers: false, sky_on: true, stars_on: true, sun_moon_on: true, full_sky: false };
+        let dbg = |f: &SkyFrame| {
+            let mut l = SkyList::default();
+            sky_draws(f, &mut l);
+            l.as_slice().iter().map(|d| format!("{d:?}")).collect::<Vec<_>>()
+        };
+        let frames = [
+            SkyFrame { ..base },
+            SkyFrame { angle: 0.5, ..base },
+            SkyFrame { angle: 0.24, sunrise: Some([1.0, 0.5, 0.2, 0.8]), ..base },
+            SkyFrame { eye_above_horizon: -20.0, ..base },
+            SkyFrame { eye_above_horizon: -60.0, sky_colored: false, ..base },
+            SkyFrame { dimension: 1, ..base },
+        ];
+        for f in frames {
+            // Sem camadas: idêntico com a opção ligada ou desligada.
+            assert_eq!(dbg(&SkyFrame { full_sky: true, ..f }), dbg(&f), "{:?}", f.eye_above_horizon);
+            // Pacote com camadas, mas nenhuma ativa agora (ex. só de noite, ao meio-dia): também idêntico.
+            assert_eq!(dbg(&SkyFrame { has_layers: true, full_sky: true, ..f }), dbg(&SkyFrame { has_layers: true, ..f }));
+            let of = dbg(&SkyFrame { layers: &ls, has_layers: true, ..f });
+            let full = dbg(&SkyFrame { layers: &ls, has_layers: true, full_sky: true, ..f });
+            assert_eq!(full[..], of[..full.len()], "o começo do céu é o mesmo");
+            // O que sai: só o vazio (abaixo de 63) e o plano escuro, nada no End.
+            let tirados = of.len() - full.len();
+            let esperado = if f.dimension == 1 { 0 } else if f.eye_above_horizon < 0.0 { 3 } else { 1 };
+            assert_eq!(tirados, esperado, "{:?}", f.eye_above_horizon);
+        }
+    }
+
+    #[test]
+    fn retain_mantem_a_ordem_e_guarda_os_tirados() {
+        let mut l = SkyList::default();
+        for tex in [SkyTex::Sun, SkyTex::Moon, SkyTex::White, SkyTex::Clouds] {
+            l.push(tex, SkyBlend::Additive, Mat4::IDENTITY).verts.push(v([0.0; 3], [0.0; 2], [1.0; 4]));
+        }
+        l.retain(|d| d.tex != SkyTex::Moon && d.tex != SkyTex::Clouds);
+        assert_eq!(l.as_slice().iter().map(|d| d.tex).collect::<Vec<_>>(), vec![SkyTex::Sun, SkyTex::White]);
+        // O desenho tirado volta limpo no próximo push.
+        let d = l.push(SkyTex::Rain, SkyBlend::Alpha, Mat4::IDENTITY);
+        assert!(d.verts.is_empty() && !d.repeat_prev && d.tex == SkyTex::Rain);
+    }
 }

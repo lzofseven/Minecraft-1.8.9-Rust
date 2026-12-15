@@ -284,6 +284,8 @@ pub struct Fx {
     /// Gota: contador de balanço; Huge: tempo; Large: quadros.
     counter: i32,
     water: bool,
+    /// Emissiva: luz cheia em qualquer lugar (as partículas das auras clássicas brilham também no escuro).
+    glow: bool,
 }
 
 type R = StdRng;
@@ -357,6 +359,7 @@ impl Fx {
             src: None,
             counter: 0,
             water: false,
+            glow: false,
         };
         f.set_size(0.2, 0.2);
         f.set_position(pos);
@@ -720,7 +723,7 @@ impl Fx {
 
     /// Luz (céu, bloco) em 0..240 como `getBrightnessForRender`, depois do ajuste de cada classe.
     fn light16(&self, env: &Env, pt: f32) -> (i32, i32) {
-        if self.k == K::Large {
+        if self.k == K::Large || self.glow {
             return (240, 240);
         }
         let base = if env.world.is_loaded(fl(self.pos.x), fl(self.pos.z)) {
@@ -801,10 +804,7 @@ pub fn state_from_arg(a: i32) -> u16 {
 impl Particles {
     /// Textura "particle" do estado (`BlockModelShapes.getTexture`).
     fn block_icon(env: &Env, st: u16) -> Icon {
-        match env.table.models.as_ref().and_then(|m| m.get(st, 0)) {
-            Some(w) => Icon::Atlas(w.models[0].1.particle),
-            None => Icon::Atlas(0),
-        }
+        Icon::Atlas(icone_de_bloco(env, st))
     }
 
     fn sprite_id(&mut self, name: &str) -> Icon {
@@ -822,17 +822,11 @@ impl Particles {
         f.layer = 1;
         f.icon = Self::block_icon(env, st);
         f.gravity = 1.0;
-        f.rgb = [0.6; 3];
+        f.rgb = cor_de_bloco(env, st);
         f.scale /= 2.0;
         f.src = Some(src);
         if dust {
             f.vel = v;
-        }
-        if st >> 4 != 2 {
-            let c = env.table.tint_color(st);
-            f.rgb[0] *= ((c >> 16) & 255) as f32 / 255.0;
-            f.rgb[1] *= ((c >> 8) & 255) as f32 / 255.0;
-            f.rgb[2] *= (c & 255) as f32 / 255.0;
         }
         f
     }
@@ -1197,12 +1191,27 @@ struct Emitter {
     kind: i32,
 }
 
+/// Ajustes do `spawn_tuned` por cima do que a fábrica (`make`) sorteia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ajuste {
+    /// `particleMaxAge` (ticks).
+    pub vida: i32,
+    /// `particleScale` (o quadrado mede 0,1 bloco por unidade).
+    pub escala: f32,
+    pub rgb: Option<[f32; 3]>,
+    /// A velocidade passada vira a inicial exata; sem isso vale a da fábrica (que na runa de encantamento usa a
+    /// velocidade como o deslocamento até a origem).
+    pub vel_exata: bool,
+}
+
 pub struct Particles {
     layers: [[VecDeque<Fx>; 2]; 4],
     emitters: Vec<Emitter>,
     rng: StdRng,
     /// `GameSettings.particleSetting` (0 todas, 1 diminuídas, 2 mínimas).
     pub setting: i32,
+    /// Bit `id` = tipo cortado pelas opções de partícula do OptiFine (`Visuals::hidden_particles`).
+    pub hidden: u64,
     sprites: Vec<String>,
     tex_ids: HashMap<String, Option<u32>>,
     /// Textura de partícula do item do S2A 36, preparada antes de `handle_particles`.
@@ -1227,6 +1236,7 @@ impl Particles {
             emitters: Vec::new(),
             rng: StdRng::seed_from_u64(seed),
             setting: 0,
+            hidden: 0,
             sprites: Vec::new(),
             tex_ids: HashMap::new(),
             item_sprite: None,
@@ -1265,6 +1275,10 @@ impl Particles {
     /// `RenderGlobal.spawnEntityFX`: filtros de opção e distância, depois a fábrica.
     /// Devolve onde a partícula ficou, para ajustes depois (cor, velocidade).
     pub fn spawn(&mut self, env: &Env, id: i32, long: bool, pos: DVec3, vel: DVec3, args: &[i32]) -> Option<(usize, usize)> {
+        // OptiFine: as opções de Animações cortam o tipo antes de tudo (até as de longe).
+        if (0..64).contains(&id) && self.hidden >> id & 1 != 0 {
+            return None;
+        }
         let mut setting = self.setting;
         if setting == 1 && self.rng.gen_range(0..3) == 0 {
             setting = 2;
@@ -1279,6 +1293,27 @@ impl Particles {
         let l = fx.layer as usize;
         self.add_effect(fx);
         Some((l, j))
+    }
+
+    /// Partícula de efeito do próprio cliente (as auras clássicas) com vida, escala, cor e velocidade fixadas por
+    /// quem chama. Passa por cima dos filtros do `spawn` (é ligada por opção explícita, sempre colada no jogador), não
+    /// colide (nada de busca de caixas por partícula) e brilha no escuro. Com `vel_exata`, nasce já em movimento:
+    /// `prev = pos - vel` faz a interpolação do quadro andar junto com a entidade que a soltou.
+    pub fn spawn_tuned(&mut self, env: &Env, id: i32, pos: DVec3, vel: DVec3, a: &Ajuste) {
+        let Some(mut f) = self.make(env, id, pos, vel, &[]) else { return };
+        if a.vel_exata {
+            f.vel = vel;
+            f.prev = f.pos - vel;
+        }
+        f.max_age = a.vida;
+        f.scale = a.escala;
+        f.base_scale = a.escala;
+        if let Some([r, g, b]) = a.rgb {
+            f.set_rgb(r, g, b);
+        }
+        f.no_clip = true;
+        f.glow = true;
+        self.add_effect(f);
     }
 
     /// Atalho para `World.spawnParticle(tipo, ...)`.
@@ -1369,11 +1404,7 @@ impl Particles {
     /// tudo para e o desenho usa pt = 0,5, para prints iguais entre execuções.
     pub fn test_fill(&mut self, env: &Env, n: usize, tick: u64) {
         const MIX: [i32; 13] = [26, 11, 27, 30, 9, 23, 13, 24, 29, 0, 19, 34, 37];
-        let h = |i: u64| {
-            let mut z = tick.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ i.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-        };
+        let h = |i: u64| crate::mth::hash01(tick, i);
         if tick % 20 == 0 {
             let por_camada: Vec<usize> = self.layers.iter().flatten().map(VecDeque::len).collect();
             println!("[particulas] tick {tick}: {} {por_camada:?}", self.count());
@@ -1466,6 +1497,24 @@ impl Particles {
         let p = DVec3::new(pos.x + (rf(r) - 0.5) as f64 * width as f64, min_y + 0.1, pos.z + (rf(r) - 0.5) as f64 * width as f64);
         let arg = (st >> 4) as i32 | ((st & 15) as i32) << 12;
         self.spawn(env, 37, false, p, DVec3::new(-vel.x * 4.0, 1.5, -vel.z * 4.0), &[arg]);
+    }
+
+    /// `EntityLivingBase.onDeathUpdate` no `deathTime == 20`: 20 `EXPLOSION_NORMAL` dentro da caixa, cada uma com os
+    /// três gaussianos * 0,02 de velocidade sorteados antes da posição.
+    pub fn death_poof(&mut self, env: &Env, pos: DVec3, width: f32, height: f32) {
+        const COUNT: usize = 20;
+        const SPREAD: f64 = 0.02;
+        const EXPLOSION_NORMAL: i32 = 0;
+        for _ in 0..COUNT {
+            let r = &mut self.rng;
+            let vel = DVec3::new(gaussian(r) * SPREAD, gaussian(r) * SPREAD, gaussian(r) * SPREAD);
+            let p = DVec3::new(
+                pos.x + (rf(r) * width * 2.0) as f64 - width as f64,
+                pos.y + (rf(r) * height) as f64,
+                pos.z + (rf(r) * width * 2.0) as f64 - width as f64,
+            );
+            self.spawn_type(env, EXPLOSION_NORMAL, p, vel);
+        }
     }
 
     /// Partículas de poção no corpo (`EntityLivingBase.updatePotionEffects`, metadados 7 e 8).
@@ -1625,9 +1674,12 @@ impl Particles {
 
     /// `WorldClient.doVoidFogParticles`: 1000 posições em volta do jogador chamam `randomDisplayTick`.
     pub fn random_display_ticks(&mut self, env: &Env, (px, py, pz): (i32, i32, i32)) {
+        // As 6000 escolhas de posição saem de um `java.util.Random`, como o `rand` do mundo no jogo, semeado uma vez
+        // por tick pelo gerador das partículas: o StdRng aqui custava 11% do tick, e o tick inteiro cai num quadro só.
+        let mut pos = mc_world::jmath::JRandom::new(self.rng.gen());
         for _ in 0..1000 {
-            let r = &mut self.rng;
-            let (x, y, z) = (px + r.gen_range(0..16) - r.gen_range(0..16), py + r.gen_range(0..16) - r.gen_range(0..16), pz + r.gen_range(0..16) - r.gen_range(0..16));
+            let r = &mut pos;
+            let (x, y, z) = (px + r.next_int(16) - r.next_int(16), py + r.next_int(16) - r.next_int(16), pz + r.next_int(16) - r.next_int(16));
             let st = env.st(x, y, z);
             if st != 0 {
                 self.random_display_tick(env, (x, y, z), st);
@@ -1760,12 +1812,12 @@ impl Particles {
 
     /// Instâncias do quadro, na ordem do `EffectRenderer.renderParticles`; com muitas partículas cada
     /// camada é montada em paralelo (só leitura do mundo) e a ordem se mantém.
-    pub fn draw(&mut self, env: &Env, cam: &Camera, partial: f32, load: &mut dyn FnMut(&str) -> Option<u32>) -> ParticleBatch {
+    /// Lote reaproveitado: os vetores mantêm a capacidade de um quadro para o outro.
+    pub fn draw_into(&mut self, batch: &mut ParticleBatch, env: &Env, cam: &Camera, partial: f32, planes: Option<[glam::Vec4; 6]>, load: &mut dyn FnMut(&str) -> Option<u32>) {
         let (yaw, pitch) = (cam.yaw * std::f32::consts::PI / 180.0, cam.pitch * std::f32::consts::PI / 180.0);
-        let mut batch = ParticleBatch {
-            rot: [yaw.cos(), yaw.sin(), -yaw.sin() * pitch.sin(), yaw.cos() * pitch.sin(), pitch.cos()],
-            ..Default::default()
-        };
+        batch.rot = [yaw.cos(), yaw.sin(), -yaw.sin() * pitch.sin(), yaw.cos() * pitch.sin(), pitch.cos()];
+        batch.instances.clear();
+        batch.draws.clear();
         let sheet = self.custom_tex("particle/particles", load);
         let explosion = self.custom_tex("entity/explosion", load);
         let sprites = self.sprites.clone();
@@ -1793,7 +1845,15 @@ impl Particles {
                     if f.k == K::Huge {
                         return None;
                     }
-                    Some((tex, f.instance(env, partial, uv)?))
+                    let instance = f.instance(env, partial, uv)?;
+                    if let Some(planes) = &planes {
+                        let centre = glam::Vec3::from_array(instance.pos);
+                        let radius = glam::Vec3::splat(instance.size.abs() * std::f32::consts::SQRT_2);
+                        if !crate::entities::box_in(planes, centre - radius, centre + radius) {
+                            return None;
+                        }
+                    }
+                    Some((tex, instance))
                 };
                 list.par_iter()
                     .with_min_len(PAR_MIN)
@@ -1804,19 +1864,18 @@ impl Particles {
                     let n = batch.instances.len() as u32;
                     if cur.is_none_or(|(t, _)| t != tex) {
                         if let Some((t, start)) = cur.take() {
-                            batch.draws.push(ParticleDraw { tex: t, translucent: j == 0, range: start..n });
+                            batch.draws.push(ParticleDraw { tex: t, translucent: j == 0, glow: false, range: start..n });
                         }
                         cur = Some((tex, n));
                     }
                     batch.instances.push(inst);
                 }
                 if let Some((t, start)) = cur {
-                    batch.draws.push(ParticleDraw { tex: t, translucent: j == 0, range: start..batch.instances.len() as u32 });
+                    batch.draws.push(ParticleDraw { tex: t, translucent: j == 0, glow: false, range: start..batch.instances.len() as u32 });
                 }
             }
         }
         self.draw_scratch = parts;
-        batch
     }
 }
 
@@ -1824,8 +1883,26 @@ fn no_entity(_: i32) -> Option<EntView> {
     None
 }
 
+/// Ícone do atlas de blocos das partículas de um bloco (a textura `particle` do modelo), como no
+/// `EntityDiggingFX`.
+pub(crate) fn icone_de_bloco(env: &Env, st: u16) -> u16 {
+    env.table.models.as_ref().and_then(|m| m.get(st, 0)).map_or(0, |w| w.models[0].1.particle)
+}
+
+/// Cor das partículas de um bloco: 0,6 vezes a tinta do bloco (a grama fica sem tinta), como no `EntityDiggingFX`.
+pub(crate) fn cor_de_bloco(env: &Env, st: u16) -> [f32; 3] {
+    let mut rgb = [0.6; 3];
+    if st >> 4 != 2 {
+        let c = env.table.tint_color(st);
+        rgb[0] *= ((c >> 16) & 255) as f32 / 255.0;
+        rgb[1] *= ((c >> 8) & 255) as f32 / 255.0;
+        rgb[2] *= (c & 255) as f32 / 255.0;
+    }
+    rgb
+}
+
 /// UV do trecho 1/4 x 1/4 do ícone no atlas de blocos (`getInterpolatedU/V`).
-fn atlas_uv(tex: u16, jit: [f32; 2]) -> [f32; 4] {
+pub(crate) fn atlas_uv(tex: u16, jit: [f32; 2]) -> [f32; 4] {
     let n = ATLAS_COLS as f32;
     let (c, r) = ((tex as u32 % ATLAS_COLS) as f32, (tex as u32 / ATLAS_COLS) as f32);
     [(c + jit[0] / 4.0) / n, (c + (jit[0] + 1.0) / 4.0) / n, (r + jit[1] / 4.0) / n, (r + (jit[1] + 1.0) / 4.0) / n]
@@ -1963,6 +2040,27 @@ mod tests {
         f.vel = vel;
         f.max_age = 1000;
         f
+    }
+
+    /// Opções de partícula do OptiFine: o tipo cortado não nasce (nem de longe), os outros seguem.
+    #[test]
+    fn tipos_cortados_pelo_optifine_nao_nascem() {
+        let w = open_world();
+        with_env(&w, |env| {
+            let mut p = Particles::new(7);
+            let at = DVec3::new(0.5, 10.5, 0.5);
+            assert!(p.spawn(env, 26, false, at, DVec3::ZERO, &[]).is_some(), "chama ligada");
+            p.hidden = 1 << 26 | 1 << 24;
+            let n = p.count();
+            assert!(p.spawn(env, 26, false, at, DVec3::ZERO, &[]).is_none());
+            assert!(p.spawn(env, 24, true, at, DVec3::ZERO, &[]).is_none(), "cortada mesmo com ignoreRange");
+            assert_eq!(p.count(), n);
+            assert!(p.spawn(env, 11, false, at, DVec3::ZERO, &[]).is_some(), "fumaça não foi cortada");
+            // Id fora da máscara: segue para a fábrica sem estourar o deslocamento.
+            p.hidden = u64::MAX;
+            assert!(p.spawn(env, 64, false, at, DVec3::ZERO, &[]).is_none());
+            assert!(p.spawn(env, -1, false, at, DVec3::ZERO, &[]).is_none());
+        });
     }
 
     #[test]

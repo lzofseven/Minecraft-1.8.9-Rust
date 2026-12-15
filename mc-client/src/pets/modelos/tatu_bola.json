@@ -1,0 +1,30 @@
+{
+  "escala": 0.55,
+  "sombra": 0.35,
+  "pecas": [
+    {"nome": "bola_a", "osso": "bola", "visual": "item:minecraft:raw_gold_block", "centro": [0, 0, 0], "tamanho": [0.6, 0.46, 0.74], "grupo": "bola"},
+    {"nome": "bola_b", "osso": "bola", "visual": "item:minecraft:raw_gold_block", "centro": [0, 0, 0], "tamanho": [0.6, 0.74, 0.46], "grupo": "bola"},
+    {"nome": "bola_c", "osso": "bola", "visual": "item:minecraft:raw_gold_block", "centro": [0, 0, 0], "tamanho": [0.74, 0.53, 0.53], "rot": [45, 0, 0], "grupo": "bola"},
+    {"nome": "bola_faixa", "osso": "bola", "visual": "item:minecraft:oxidized_cut_copper", "centro": [0, 0, 0], "tamanho": [0.78, 0.62, 0.17], "grupo": "bola"},
+
+    {"nome": "casco_frente", "osso": "corpo", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.4, 0.21], "tamanho": [0.7, 0.44, 0.46], "rot": [13, 0, 0], "pivo": [0, 0.58, 0], "grupo": "casco"},
+    {"nome": "banda_1", "osso": "corpo", "visual": "bloco:minecraft:oxidized_cut_copper", "centro": [0, 0.44, 0.105], "tamanho": [0.74, 0.5, 0.08], "grupo": "banda"},
+    {"nome": "banda_2", "osso": "corpo", "visual": "bloco:minecraft:oxidized_cut_copper", "centro": [0, 0.45, 0], "tamanho": [0.76, 0.52, 0.08], "grupo": "banda"},
+    {"nome": "banda_3", "osso": "corpo", "visual": "bloco:minecraft:oxidized_cut_copper", "centro": [0, 0.44, -0.105], "tamanho": [0.74, 0.5, 0.08], "grupo": "banda"},
+    {"nome": "casco_tras", "osso": "corpo", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.4, -0.21], "tamanho": [0.7, 0.44, 0.46], "rot": [-13, 0, 0], "pivo": [0, 0.58, 0], "grupo": "casco"},
+    {"nome": "cauda", "osso": "corpo", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.18, -0.56], "tamanho": [0.11, 0.1, 0.3], "rot": [-25, 0, 0], "pivo": [0, 0.24, -0.42], "grupo": "cauda"},
+    {"nome": "perna_fe", "osso": "corpo", "visual": "bloco:minecraft:brown_terracotta", "centro": [0.22, 0.1, 0.25], "tamanho": [0.13, 0.2, 0.14], "pivo": [0.22, 0.19, 0.25], "grupo": "perna"},
+    {"nome": "perna_fd", "osso": "corpo", "visual": "bloco:minecraft:brown_terracotta", "centro": [-0.22, 0.1, 0.25], "tamanho": [0.13, 0.2, 0.14], "pivo": [-0.22, 0.19, 0.25], "grupo": "perna"},
+    {"nome": "perna_te", "osso": "corpo", "visual": "bloco:minecraft:brown_terracotta", "centro": [0.22, 0.1, -0.25], "tamanho": [0.13, 0.2, 0.14], "pivo": [0.22, 0.19, -0.25], "grupo": "perna"},
+    {"nome": "perna_td", "osso": "corpo", "visual": "bloco:minecraft:brown_terracotta", "centro": [-0.22, 0.1, -0.25], "tamanho": [0.13, 0.2, 0.14], "pivo": [-0.22, 0.19, -0.25], "grupo": "perna"},
+
+    {"nome": "cabeca", "osso": "cabeca", "visual": "bloco:minecraft:brown_terracotta", "centro": [0, 0.03, 0.12], "tamanho": [0.32, 0.27, 0.3], "grupo": "rosto"},
+    {"nome": "escudo", "osso": "cabeca", "visual": "bloco:minecraft:raw_gold_block", "centro": [0, 0.175, 0.11], "tamanho": [0.28, 0.05, 0.3], "rot": [8, 0, 0], "grupo": "rosto"},
+    {"nome": "focinho", "osso": "cabeca", "visual": "bloco:minecraft:brown_terracotta", "centro": [0, -0.03, 0.34], "tamanho": [0.14, 0.12, 0.24], "rot": [12, 0, 0], "grupo": "rosto"},
+    {"nome": "nariz", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [0, -0.058, 0.472], "tamanho": [0.08, 0.06, 0.03], "rot": [12, 0, 0], "grupo": "rosto"},
+    {"nome": "orelha_e", "osso": "cabeca", "visual": "bloco:minecraft:brown_terracotta", "centro": [0.14, 0.21, 0.04], "tamanho": [0.11, 0.2, 0.035], "rot": [-18, 28, -24], "pivo": [0.12, 0.13, 0.04], "grupo": "orelha"},
+    {"nome": "orelha_d", "osso": "cabeca", "visual": "bloco:minecraft:brown_terracotta", "centro": [-0.14, 0.21, 0.04], "tamanho": [0.11, 0.2, 0.035], "rot": [-18, -28, 24], "pivo": [-0.12, 0.13, 0.04], "grupo": "orelha"},
+    {"nome": "olho_e", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [0.16, 0.06, 0.19], "tamanho": [0.05, 0.075, 0.065], "grupo": "olho"},
+    {"nome": "olho_d", "osso": "cabeca", "visual": "bloco:minecraft:black_concrete", "centro": [-0.16, 0.06, 0.19], "tamanho": [0.05, 0.075, 0.065], "grupo": "olho"}
+  ]
+}

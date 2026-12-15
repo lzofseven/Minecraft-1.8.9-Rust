@@ -1,0 +1,23 @@
+{
+  "escala": 0.8,
+  "sombra": 0.4,
+  "pecas": [
+    {"nome": "casca", "osso": "corpo", "visual": "bloco:minecraft:magenta_stained_glass", "centro": [0, 0.4, 0], "tamanho": [0.8, 0.8, 0.8], "grupo": "corpo"},
+    {"nome": "reflexo", "osso": "corpo", "visual": "bloco:minecraft:white_concrete", "centro": [-0.22, 0.705, 0.406], "tamanho": [0.14, 0.035, 0.008], "brilho": 15, "grupo": "rosto"},
+    {"nome": "nucleo", "osso": "nucleo", "visual": "bloco:minecraft:amethyst_block", "centro": [0, 0, 0], "tamanho": [0.27, 0.27, 0.27], "rot": [-35.264, 0, 45], "brilho": 12},
+    {"nome": "olho_e", "osso": "corpo", "visual": "bloco:minecraft:black_concrete", "centro": [0.155, 0.43, 0.42], "tamanho": [0.1, 0.15, 0.02], "grupo": "rosto"},
+    {"nome": "olho_d", "osso": "corpo", "visual": "bloco:minecraft:black_concrete", "centro": [-0.155, 0.43, 0.42], "tamanho": [0.1, 0.15, 0.02], "grupo": "rosto"},
+    {"nome": "brilho_e", "osso": "corpo", "visual": "bloco:minecraft:white_concrete", "centro": [0.135, 0.465, 0.437], "tamanho": [0.04, 0.04, 0.012], "brilho": 15, "grupo": "rosto"},
+    {"nome": "brilho_d", "osso": "corpo", "visual": "bloco:minecraft:white_concrete", "centro": [-0.175, 0.465, 0.437], "tamanho": [0.04, 0.04, 0.012], "brilho": 15, "grupo": "rosto"},
+    {"nome": "boca", "osso": "corpo", "visual": "bloco:minecraft:black_concrete", "centro": [0, 0.3, 0.42], "tamanho": [0.12, 0.035, 0.02], "grupo": "rosto"},
+    {"nome": "mini_1", "osso": "mini1", "visual": "bloco:minecraft:magenta_stained_glass", "centro": [0, 0.15, 0], "tamanho": [0.3, 0.3, 0.3], "grupo": "mini"},
+    {"nome": "mini_1_olho_e", "osso": "mini1", "visual": "bloco:minecraft:black_concrete", "centro": [0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"},
+    {"nome": "mini_1_olho_d", "osso": "mini1", "visual": "bloco:minecraft:black_concrete", "centro": [-0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"},
+    {"nome": "mini_2", "osso": "mini2", "visual": "bloco:minecraft:magenta_stained_glass", "centro": [0, 0.15, 0], "tamanho": [0.3, 0.3, 0.3], "grupo": "mini"},
+    {"nome": "mini_2_olho_e", "osso": "mini2", "visual": "bloco:minecraft:black_concrete", "centro": [0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"},
+    {"nome": "mini_2_olho_d", "osso": "mini2", "visual": "bloco:minecraft:black_concrete", "centro": [-0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"},
+    {"nome": "mini_3", "osso": "mini3", "visual": "bloco:minecraft:magenta_stained_glass", "centro": [0, 0.15, 0], "tamanho": [0.3, 0.3, 0.3], "grupo": "mini"},
+    {"nome": "mini_3_olho_e", "osso": "mini3", "visual": "bloco:minecraft:black_concrete", "centro": [0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"},
+    {"nome": "mini_3_olho_d", "osso": "mini3", "visual": "bloco:minecraft:black_concrete", "centro": [-0.055, 0.175, 0.16], "tamanho": [0.04, 0.06, 0.012], "grupo": "mini"}
+  ]
+}

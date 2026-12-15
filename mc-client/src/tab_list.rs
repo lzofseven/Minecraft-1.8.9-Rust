@@ -46,11 +46,18 @@ struct Hearts {
     render_visibility_id: u64,
 }
 
+/// Raio do painel de vidro da lista do TAB (px da GUI).
+const TAB_GLASS_RADIUS: f32 = 4.0;
+
 pub struct TabList {
     /// Já ordenada por `compare`.
     pub entries: Vec<Entry>,
     /// `isIntegratedServerRunning() || getIsencrypted()`: com cabeças.
     pub heads: bool,
+    /// `lz_interface.vidroTab`: o fundo vira um painel de vidro (com o vidro disponível); senão o preto do Minecraft.
+    pub glass: bool,
+    /// `mod_ping.tab`: o ping em ms ao lado das barras (só de quem tem ping conhecido acima de 0).
+    pub ping_ms: bool,
     last_time_opened: u64,
     being_rendered: bool,
     hearts: HashMap<Uuid, Hearts>,
@@ -59,7 +66,7 @@ pub struct TabList {
 
 impl Default for TabList {
     fn default() -> Self {
-        Self { entries: Vec::new(), heads: false, last_time_opened: 0, being_rendered: false, hearts: HashMap::new(), epoch: Instant::now() }
+        Self { entries: Vec::new(), heads: false, glass: false, ping_ms: false, last_time_opened: 0, being_rendered: false, hearts: HashMap::new(), epoch: Instant::now() }
     }
 }
 
@@ -122,7 +129,9 @@ impl TabList {
             Some(_) => score_w,
             None => 0,
         };
-        let cell = (cols * ((if heads { 9 } else { 0 }) + name_w + obj_w + 13)).min(screen_w - 50) / cols;
+        // Coluna do ping em ms: a largura do maior número, mais o respiro até o nome.
+        let ping_w = if self.ping_ms { shown.iter().filter(|e| e.ping > 0).map(|e| width(ui, &ping_text(e.ping))).max().map_or(0, |w| w + PING_RESPIRO) } else { 0 };
+        let cell = (cols * ((if heads { 9 } else { 0 }) + name_w + obj_w + ping_w + 13)).min(screen_w - 50) / cols;
         let left = screen_w / 2 - (cell * cols + (cols - 1) * 5) / 2;
         let mut y = 10;
         let mut total = cell * cols + (cols - 1) * 5;
@@ -133,8 +142,27 @@ impl TabList {
         }
         let (bx0, bx1) = (screen_w / 2 - total / 2 - 1, screen_w / 2 + total / 2 + 1);
         let rect = |ui: &mut UiBatch, x0: i32, y0: i32, x1: i32, y1: i32, c: u32| ui.rect(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32, c);
+        // Vidro: um painel só do cabeçalho ao rodapé, no lugar das três faixas pretas (as linhas finas separam).
+        let glass = self.glass && ui.glass_enabled;
+        let bg = |ui: &mut UiBatch, y0: i32, y1: i32| {
+            if !glass {
+                ui.rect(bx0 as f32, y0 as f32, (bx1 - bx0) as f32, (y1 - y0) as f32, 0x80000000);
+            }
+        };
+        if glass {
+            let hl = header.as_ref().map_or(0, |l| l.len() as i32 * 9 + 1);
+            let fl = footer.as_ref().map_or(0, |l| l.len() as i32 * 9 + 1);
+            let (top, bottom) = (y - 1, y + hl + rows * 9 + fl);
+            ui.glass(bx0 as f32 - 1.0, top as f32 - 1.0, (bx1 - bx0) as f32 + 2.0, (bottom - top) as f32 + 2.0, mc_render::theme::glass_hud(TAB_GLASS_RADIUS));
+            if hl > 0 {
+                rect(ui, bx0 + 2, y + hl - 2, bx1 - 2, y + hl - 1, mc_render::theme::LINE);
+            }
+            if fl > 0 {
+                rect(ui, bx0 + 2, y + hl + rows * 9, bx1 - 2, y + hl + rows * 9 + 1, mc_render::theme::LINE);
+            }
+        }
         if let Some(lines) = &header {
-            rect(ui, bx0, y - 1, bx1, y + lines.len() as i32 * 9, 0x80000000);
+            bg(ui, y - 1, y + lines.len() as i32 * 9);
             for l in lines {
                 let lw = width(ui, l);
                 ui.text((screen_w / 2 - lw / 2) as f32, y as f32, l, 0xFFFFFFFF, true);
@@ -142,7 +170,7 @@ impl TabList {
             }
             y += 1;
         }
-        rect(ui, bx0, y - 1, bx1, y + rows * 9, 0x80000000);
+        bg(ui, y - 1, y + rows * 9);
         for (i, e) in shown.iter().enumerate() {
             let i = i as i32;
             let (col, row) = (i / rows, i % rows);
@@ -167,11 +195,17 @@ impl TabList {
                     self.draw_score(ui, sb, o, yy, e, sx, ex, update_counter);
                 }
             }
-            draw_ping(ui, cell, x - if heads { 9 } else { 0 }, yy, e.ping);
+            let cx = x - if heads { 9 } else { 0 };
+            if ping_w > 0 && e.ping > 0 {
+                let s = ping_text(e.ping);
+                let w = width(ui, &s);
+                ui.text((cx + cell - 13 - w) as f32, yy as f32, &s, ping_color(e.ping), true);
+            }
+            draw_ping(ui, cell, cx, yy, e.ping);
         }
         if let Some(lines) = &footer {
             y = y + rows * 9 + 1;
-            rect(ui, bx0, y - 1, bx1, y + lines.len() as i32 * 9, 0x80000000);
+            bg(ui, y - 1, y + lines.len() as i32 * 9);
             for l in lines {
                 let lw = width(ui, l);
                 ui.text((screen_w / 2 - lw / 2) as f32, y as f32, l, 0xFFFFFFFF, true);
@@ -254,6 +288,25 @@ impl TabList {
     }
 }
 
+/// Espaço, em px da GUI, entre o nome (ou o placar) e o número do ping.
+const PING_RESPIRO: i32 = 5;
+
+/// O ping em ms como aparece no TAB.
+fn ping_text(ping: i32) -> String {
+    format!("{ping}ms")
+}
+
+/// Cor do número pelo mesmo corte das barras do `drawPing` (150, 300, 600 e 1000 ms), com um verde mais claro até 60.
+fn ping_color(ping: i32) -> u32 {
+    match ping {
+        p if p < 60 => 0xFF55FF55,
+        p if p < 150 => 0xFFAAFF55,
+        p if p < 300 => 0xFFFFFF55,
+        p if p < 600 => 0xFFFFAA00,
+        _ => 0xFFFF5555,
+    }
+}
+
 /// `drawPing`.
 fn draw_ping(ui: &mut UiBatch, cell: i32, x: i32, y: i32, ping: i32) {
     let bars = match ping {
@@ -306,6 +359,27 @@ mod tests {
 
     fn entry(profile: &str, team: &str, spectator: bool) -> Entry {
         Entry { uuid: Uuid(0), profile: profile.into(), name: profile.into(), team: team.into(), ping: 0, spectator, head: None }
+    }
+
+    /// `lz_interface.vidroTab`: com o vidro disponível, um painel de vidro do cabeçalho ao rodapé no lugar das faixas
+    /// pretas (0x80000000); desligado (padrão, como o Java) ou sem vidro, as faixas do Minecraft.
+    #[test]
+    fn lista_do_tab_de_vidro_liga_e_desliga() {
+        let sb = Scoreboard::default();
+        let draw = |glass: bool, available: bool| {
+            let mut tab = TabList { glass, ..Default::default() };
+            tab.entries = vec![entry("Steve", "", false), entry("Alex", "", false)];
+            let mut ui = UiBatch::new(mc_render::ui::Font::fixed_width(6));
+            ui.glass_enabled = available;
+            tab.draw(&mut ui, 427, &sb, None, "Cabeçalho", "Rodapé", 0);
+            let black = ui.vertices.iter().filter(|v| v.color == [0, 0, 0, 0x80]).count();
+            (ui.glass.len(), black)
+        };
+        let (glass, black) = draw(true, true);
+        assert_eq!(glass, 1, "um painel só");
+        assert_eq!(black, 0, "sem as faixas pretas");
+        assert_eq!(draw(false, true), (0, 12), "desligado: cabeçalho, lista e rodapé pretos");
+        assert_eq!(draw(true, false), (0, 12), "sem vidro na placa: o preto do Minecraft");
     }
 
     #[test]

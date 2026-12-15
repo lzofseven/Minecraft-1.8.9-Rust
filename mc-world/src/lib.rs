@@ -3,6 +3,8 @@
 pub mod biome;
 pub mod blocks;
 pub mod chunk;
+pub mod ctm;
+pub mod faces;
 pub mod gen_items;
 pub mod gen_biomes;
 pub mod fluid;
@@ -20,3 +22,10 @@ pub mod states;
 pub mod visgraph;
 
 pub use chunk::{parse_chunk_bulk, parse_chunk_data, ChunkData, Column, Section, World};
+
+/// Mapa das coordenadas de coluna e de seção, lido milhares de vezes por quadro (BFS, desenho, física). Hash rápido
+/// (`foldhash`) com semente aleatória por processo: as coordenadas vêm do servidor, então nada de hash fixo que um
+/// servidor consiga fazer colidir.
+pub type Mapa<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+/// O conjunto do mesmo hash do `Mapa`.
+pub type Conjunto<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;

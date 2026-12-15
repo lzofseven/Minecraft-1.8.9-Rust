@@ -1,0 +1,29 @@
+{
+  "escala": 0.55,
+  "sombra": 0,
+  "pecas": [
+    {"nome": "corpo", "osso": "corpo", "visual": "bloco:minecraft:yellow_concrete", "centro": [0, 0.03, 0], "tamanho": [0.86, 0.58, 0.66]},
+    {"nome": "focinho", "osso": "corpo", "visual": "bloco:minecraft:yellow_concrete", "centro": [0, 0.03, 0], "tamanho": [0.66, 0.57, 0.84]},
+    {"nome": "dorso", "osso": "corpo", "visual": "bloco:minecraft:yellow_concrete", "centro": [0, 0.21, 0], "tamanho": [0.7, 0.4, 0.6]},
+    {"nome": "barriga", "osso": "corpo", "visual": "bloco:minecraft:smooth_sandstone", "centro": [0, -0.2, 0], "tamanho": [0.7, 0.4, 0.6]},
+    {"nome": "olho_e", "osso": "corpo", "visual": "bloco:minecraft:snow_block", "centro": [0.17, 0.11, 0.44], "tamanho": [0.26, 0.28, 0.06], "pivo": [0.17, -0.03, 0.44], "grupo": "olho"},
+    {"nome": "olho_d", "osso": "corpo", "visual": "bloco:minecraft:snow_block", "centro": [-0.17, 0.11, 0.44], "tamanho": [0.26, 0.28, 0.06], "pivo": [-0.17, -0.03, 0.44], "grupo": "olho"},
+    {"nome": "pupila_e", "osso": "corpo", "visual": "bloco:minecraft:black_concrete", "centro": [0.17, 0.1, 0.48], "tamanho": [0.13, 0.15, 0.03], "pivo": [0.17, -0.03, 0.48], "grupo": "pupila"},
+    {"nome": "pupila_d", "osso": "corpo", "visual": "bloco:minecraft:black_concrete", "centro": [-0.17, 0.1, 0.48], "tamanho": [0.13, 0.15, 0.03], "pivo": [-0.17, -0.03, 0.48], "grupo": "pupila"},
+    {"nome": "boca", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0, -0.12, 0.44], "tamanho": [0.12, 0.08, 0.05]},
+    {"nome": "nadadeira_e", "osso": "corpo", "visual": "bloco:minecraft:orange_stained_glass", "centro": [0.538, -0.04, -0.041], "tamanho": [0.03, 0.26, 0.26], "rot": [45, -40, 0], "pivo": [0.42, -0.04, 0.1], "grupo": "nadadeira"},
+    {"nome": "nadadeira_d", "osso": "corpo", "visual": "bloco:minecraft:orange_stained_glass", "centro": [-0.538, -0.04, -0.041], "tamanho": [0.03, 0.26, 0.26], "rot": [45, 40, 0], "pivo": [-0.42, -0.04, 0.1], "grupo": "nadadeira"},
+    {"nome": "cauda", "osso": "corpo", "visual": "bloco:minecraft:orange_stained_glass", "centro": [0, 0.05, -0.622], "tamanho": [0.03, 0.3, 0.3], "rot": [45, 0, 0], "pivo": [0, 0.05, -0.41]},
+    {"nome": "espinho_topo", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0, 0.517, 0.065], "tamanho": [0.06, 0.26, 0.06], "rot": [11.3, 0, 0], "pivo": [0, 0.39, 0.04], "grupo": "espinho"},
+    {"nome": "espinho_nuca", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0, 0.422, -0.372], "tamanho": [0.06, 0.26, 0.06], "rot": [45, 180, 0], "pivo": [0, 0.33, -0.28], "grupo": "espinho"},
+    {"nome": "espinho_e1", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0.524, 0.237, 0.143], "tamanho": [0.06, 0.26, 0.06], "rot": [63.9, 78.7, 0], "pivo": [0.41, 0.18, 0.12], "grupo": "espinho"},
+    {"nome": "espinho_d1", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [-0.524, 0.237, 0.143], "tamanho": [0.06, 0.26, 0.06], "rot": [63.9, -78.7, 0], "pivo": [-0.41, 0.18, 0.12], "grupo": "espinho"},
+    {"nome": "espinho_e2", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [0.525, -0.166, -0.22], "tamanho": [0.06, 0.26, 0.06], "rot": [110.7, 109.3, 0], "pivo": [0.41, -0.12, -0.18], "grupo": "espinho"},
+    {"nome": "espinho_d2", "osso": "corpo", "visual": "bloco:minecraft:orange_concrete", "centro": [-0.525, -0.166, -0.22], "tamanho": [0.06, 0.26, 0.06], "rot": [110.7, -109.3, 0], "pivo": [-0.41, -0.12, -0.18], "grupo": "espinho"},
+    {"nome": "corda1", "osso": "corda1", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0], "tamanho": [0.09, 0.69, 0.09], "grupo": "corda"},
+    {"nome": "corda2", "osso": "corda2", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0], "tamanho": [0.09, 0.69, 0.09], "grupo": "corda"},
+    {"nome": "corda3", "osso": "corda3", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0], "tamanho": [0.09, 0.69, 0.09], "grupo": "corda"},
+    {"nome": "corda4", "osso": "corda4", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0], "tamanho": [0.09, 0.69, 0.09], "grupo": "corda"},
+    {"nome": "corda5", "osso": "corda5", "visual": "bloco:minecraft:white_wool", "centro": [0, 0, 0], "tamanho": [0.09, 0.69, 0.09], "grupo": "corda"}
+  ]
+}

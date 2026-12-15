@@ -445,6 +445,12 @@ impl TextField {
         self.focused = on;
     }
 
+    /// `lineScrollOffset`: o primeiro caractere à vista.
+    #[cfg(test)]
+    pub fn scroll(&self) -> usize {
+        self.scroll
+    }
+
     /// `getCursorPosition`.
     pub fn cursor(&self) -> usize {
         self.cursor

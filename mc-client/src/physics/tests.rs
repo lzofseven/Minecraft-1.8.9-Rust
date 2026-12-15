@@ -10,7 +10,7 @@ mod paridade {
 }
 
 /// Chão de pedra com o topo em y = 64 (blocos em y = 63), 5x5 colunas.
-fn flat_world() -> World {
+pub(crate) fn flat_world() -> World {
     let mut w = World::new(true);
     for cx in -2..=2 {
         for cz in -2..=4 {
@@ -70,6 +70,24 @@ fn correr_igual_ao_java() {
 #[test]
 fn agachar_igual_ao_java() {
     check("agachar", on_floor(0.0, 0.0), Keys { forward: true, sneak: true, ..Default::default() }, &paridade::AGACHAR);
+}
+
+#[test]
+fn balanco_agachado_so_mexe_na_distancia_andada() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let keys = Keys { forward: true, sneak: true, ..Default::default() };
+    let (mut vanilla, mut modern) = (on_floor(0.0, 0.0), on_floor(0.0, 0.0));
+    modern.sneak_bobbing = true;
+    for _ in 0..20 {
+        vanilla.tick(&w, &t, &keys);
+        modern.tick(&w, &t, &keys);
+    }
+    // 1.8.9: agachado no chão o `distanceWalkedModified` não anda (sem balanço nem passos).
+    assert_eq!(vanilla.distance_walked, 0.0);
+    // 1.21.2: anda 0,6 por bloco percorrido; a posição é a mesma do Java nos dois.
+    assert_eq!(vanilla.pos, modern.pos);
+    let moved = (modern.pos.z - 0.0) as f32;
+    assert!((modern.distance_walked - moved * 0.6).abs() < 1e-3, "{} {moved}", modern.distance_walked);
 }
 
 #[test]
@@ -313,6 +331,116 @@ fn montado_manda_c0c_com_shift() {
     assert_eq!(out.actions, vec![0]);
 }
 
+/// Golpe correndo no meio da corrida (o `attackTargetEntityWithCurrentItem` do cliente contra um jogador, com
+/// `i > 0` pela corrida): freia e desliga a corrida. Roda no `runTick`, antes do movimento do tick.
+fn golpe(p: &mut Player) {
+    if p.sprinting {
+        p.freio_do_golpe();
+    }
+}
+
+/// Corre segurando a tecla de corrida até o servidor saber (C0B de começar já mandado).
+fn correndo_com_a_tecla(w: &World, t: &BlockTable, keys: &Keys) -> Player {
+    let mut p = on_floor(0.0, 0.0);
+    let out = p.tick(w, t, keys);
+    assert!(p.sprinting && out.actions.contains(&3), "começou a correr e mandou o C0B: {:?}", out.actions);
+    for _ in 0..5 {
+        p.tick(w, t, keys);
+    }
+    p
+}
+
+#[test]
+fn golpe_com_tecla_de_corrida_segurada_religa_sem_c0b_como_o_java() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let keys = Keys { forward: true, sprint: true, ..Default::default() };
+    let mut p = correndo_com_a_tecla(&w, &t, &keys);
+    golpe(&mut p);
+    let out = p.tick(&w, &t, &keys);
+    // EntityPlayerSP.onLivingUpdate religa na hora; o onUpdateWalkingPlayer não vê mudança e não manda nada.
+    assert!(p.sprinting && out.actions.is_empty(), "{:?}", out.actions);
+}
+
+#[test]
+fn golpe_sem_a_tecla_de_corrida_para_com_c0b_no_mesmo_tick() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let keys = Keys { forward: true, sprint: true, ..Default::default() };
+    let mut p = correndo_com_a_tecla(&w, &t, &keys);
+    let solta = Keys { sprint: false, ..keys };
+    golpe(&mut p);
+    let out = p.tick(&w, &t, &solta);
+    assert!(!p.sprinting && out.actions == vec![4], "{:?}", out.actions);
+    // Sem a tecla, a corrida não volta sozinha (o duplo W também não: a frente continua apertada).
+    for _ in 0..5 {
+        let out = p.tick(&w, &t, &solta);
+        assert!(!p.sprinting && out.actions.is_empty());
+    }
+}
+
+/// A corrida que o servidor conhece: os C0B do cliente e o `setSprinting(false)` que o próprio servidor faz no
+/// golpe correndo que pega (`attackTargetEntityWithCurrentItem` roda lá também). É por ela que o anticheat decide
+/// se o golpe freia 0,6.
+fn servidor_apos(servidor: &mut bool, acoes: &[u8]) {
+    for a in acoes {
+        match a {
+            3 => *servidor = true,
+            4 => *servidor = false,
+            _ => {}
+        }
+    }
+}
+
+/// O que quebrava (caixa-preta de 06 e 07/12): com o Toggle Sprint fazendo o papel da tecla segurada, a corrida
+/// voltava no mesmo tick do golpe, sem C0B. O servidor desliga a corrida dele no golpe que pega; no golpe seguinte o
+/// cliente freava 0,6 e o servidor não. Este teste prova a diferença com a tecla segurada (vanilla, igual ao Java).
+#[test]
+fn tecla_segurada_fica_diferente_do_servidor_depois_do_primeiro_golpe() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let keys = Keys { forward: true, sprint: true, ..Default::default() };
+    let mut p = correndo_com_a_tecla(&w, &t, &keys);
+    let mut servidor = true;
+    let mut diferentes = 0;
+    for tick in 0..20 {
+        if tick % 2 == 0 {
+            diferentes += (p.sprinting != servidor) as u32;
+            if servidor {
+                servidor = false;
+            }
+            golpe(&mut p);
+        }
+        let out = p.tick(&w, &t, &keys);
+        servidor_apos(&mut servidor, &out.actions);
+    }
+    assert_eq!(diferentes, 9, "todo golpe depois do primeiro freia no cliente sem o servidor saber");
+}
+
+/// O Toggle Sprint vale como a tecla de corrida segurada: o golpe desliga a corrida e o `onLivingUpdate` do mesmo
+/// tick religa, antes do `onUpdateWalkingPlayer`. Nenhum C0B sai: em todo golpe o cliente corre e o servidor também
+/// conta a corrida (foi assim, com a tecla segurada, que 49 minutos de luta no Mush passaram sem puxão de KB).
+#[test]
+fn toggle_sprint_vale_como_a_tecla_segurada() {
+    let (w, t) = (flat_world(), BlockTable::new());
+    let mut p = on_floor(0.0, 0.0);
+    let (mut golpes, mut pacotes) = (0, 0);
+    for tick in 0..40 {
+        let keys = Keys { forward: true, sprint: true, jump: tick % 9 == 0, ..Default::default() };
+        let bateu = tick % 2 == 1 && tick > 2;
+        if bateu {
+            assert!(p.sprinting, "tick {tick}: todo golpe é correndo");
+            golpes += 1;
+            golpe(&mut p);
+            assert!(!p.sprinting, "tick {tick}: o golpe desliga a corrida");
+        }
+        let out = p.tick(&w, &t, &keys);
+        if tick > 2 {
+            assert!(p.sprinting, "tick {tick}: a corrida religa no mesmo tick");
+            pacotes += out.actions.iter().filter(|&&a| a == 3 || a == 4).count();
+        }
+    }
+    assert_eq!(golpes, 19);
+    assert_eq!(pacotes, 0, "nenhum C0B de parar ou começar depois que a corrida engata");
+}
+
 /// O uso de um item (poção, comida) no cliente 1.8.9 sem Forge: a contagem zera e passa, mas quem termina o uso é
 /// o servidor, com o status 9 (`--itemInUseCount == 0 && !isRemote`). Até lá o jogador segue lento e sem correr.
 #[test]
@@ -366,4 +494,134 @@ fn corrida_depois_da_pocao_de_velocidade_leva_o_bonus() {
     p.tick(&w, &t, &keys);
     assert!(p.sprinting);
     assert!((p.speed.value() - 0.182).abs() < 1e-6, "velocidade {}", p.speed.value());
+}
+
+/// S12 (KB) chegado antes do tick com um golpe correndo: no Java as `scheduledTasks` do `runGameLoop` aplicam o S12
+/// antes do `runTick`, e o golpe do tick multiplica o KB por 0,6 (o C0F do S32 sai antes do C02, então o servidor
+/// sabe dessa ordem). Os valores são os S12 reais dos puxões de 27/11 (`kb` na caixa-preta).
+#[test]
+fn kb_antes_do_golpe_como_o_java() {
+    let casos: [(&str, [f64; 2]); 3] = [
+        ("112761", [0.57975, -0.5935]),
+        ("120003", [0.4935, 0.564625]),
+        ("119542", [-0.088625, -0.744625]),
+    ];
+    let (w, t) = (flat_world(), BlockTable::new());
+    for (nome, [kx, kz]) in casos {
+        let mut p = in_air(70.0);
+        p.set_sprinting(true);
+        let (x0, z0) = (p.pos.x, p.pos.z);
+        // scheduledTasks: o S12 sobrescreve a velocidade; depois o runTick: golpe e movimento (parado no ar).
+        p.vel = DVec3::new(kx, 0.4, kz);
+        golpe(&mut p);
+        p.tick(&w, &t, &Keys::default());
+        assert!((p.pos.x - x0 - kx * 0.6).abs() < 1e-9, "{nome}: x anda {} e o Java anda {}", p.pos.x - x0, kx * 0.6);
+        assert!((p.pos.z - z0 - kz * 0.6).abs() < 1e-9, "{nome}: z anda {} e o Java anda {}", p.pos.z - z0, kz * 0.6);
+    }
+}
+
+#[test]
+fn golpe_parado_nao_freia() {
+    // Sem corrida (e sem repulsão na espada) o golpe não mexe no próprio movimento.
+    let (w, t) = (flat_world(), BlockTable::new());
+    let mut p = in_air(70.0);
+    p.vel = DVec3::new(0.5, 0.0, 0.5);
+    golpe(&mut p);
+    let x0 = p.pos.x;
+    p.tick(&w, &t, &Keys::default());
+    assert!((p.pos.x - x0 - 0.5).abs() < 1e-9);
+}
+
+/// Cama em (1, 64, 1) com a cabeceira para o lado `f` (o pé um bloco atrás), no chão do `flat_world`.
+fn bed_world(f: crate::cama::Facing) -> World {
+    let mut w = flat_world();
+    let (dx, dz) = f.offset();
+    w.set_block(1, 64, 1, crate::cama::BED << 4 | f.meta() | 8);
+    w.set_block(1 - dx, 64, 1 - dz, crate::cama::BED << 4 | f.meta());
+    w
+}
+
+#[test]
+fn s0a_proprio_deita_na_cama_e_nao_anda() {
+    use crate::cama::Facing;
+    let t = BlockTable::new();
+    let w = bed_world(Facing::South);
+    let mut p = on_floor(1.5, 3.5);
+    p.try_sleep(&w, (1, 64, 1));
+    // trySleep: cabeceira ao sul (0,9 no z), 0,6875 acima do bloco, renderOffset de 1,8 para o lado da cabeceira.
+    assert_eq!(p.pos, DVec3::new(1.5, 64.6875, 1.9f32 as f64));
+    assert_eq!(p.sleep.offset, [0.0, -1.8]);
+    assert_eq!(p.size(), (0.2f32 as f64, 0.2f32 as f64));
+    assert!((p.bb.max.x - p.bb.min.x - 0.2).abs() < 1e-6 && (p.bb.max.y - p.bb.min.y - 0.2).abs() < 1e-6);
+    assert_eq!(p.eye_height(), 0.2f32 as f64);
+    assert_eq!(p.vel, DVec3::ZERO);
+    // isMovementBlocked: andar, pular e agachar não fazem nada (a gravidade continua e assenta na cama).
+    let keys = Keys { forward: true, left: true, jump: true, sneak: true, ..Default::default() };
+    for _ in 0..20 {
+        p.tick(&w, &t, &keys);
+    }
+    assert_eq!((p.pos.x, p.pos.z), (1.5, 1.9f32 as f64));
+    assert!(p.pos.y <= 64.6875 && p.pos.y >= 64.5, "{}", p.pos.y);
+    assert!(!p.sneaking && !p.is_sneaking());
+    assert_eq!(p.eye_height(), 0.2f32 as f64);
+}
+
+#[test]
+fn s0a_proprio_sem_cama_e_acordar() {
+    use crate::cama::Facing;
+    let t = BlockTable::new();
+    // Sem cama (Mush): o centro do bloco, sem renderOffset novo.
+    let w = flat_world();
+    let mut p = on_floor(0.5, 0.5);
+    p.try_sleep(&w, (3, 64, 3));
+    assert_eq!(p.pos, DVec3::new(3.5, 64.6875, 3.5));
+    assert_eq!(p.sleep.offset, [0.0, 0.0]);
+    // Animação 2 sem cama: só a caixa volta a 0,6 x 1,8 a partir do canto; o pé fica onde estava.
+    p.wake_up(&w, &t);
+    assert!(!p.sleep.sleeping);
+    assert_eq!(p.pos, DVec3::new(3.5, 64.6875, 3.5));
+    assert!((p.bb.max.x - p.bb.min.x - 0.6).abs() < 1e-6 && (p.bb.max.y - p.bb.min.y - 1.8).abs() < 1e-6);
+    assert_eq!(p.eye_height(), EYE_HEIGHT as f64);
+    // Com cama: de pé no lugar livre ao lado (getSafeExitLocation), 0,1 acima do chão.
+    let w = bed_world(Facing::South);
+    p.try_sleep(&w, (1, 64, 1));
+    p.wake_up(&w, &t);
+    assert!(!p.sleep.sleeping && p.size() == (0.6f32 as f64, 1.8f32 as f64));
+    assert_eq!(p.pos.y, (64.0f32 + 0.1) as f64);
+    assert!((p.bb.min.x - (p.pos.x - 0.3)).abs() < 1e-6, "caixa centrada: {:?}", p.bb);
+    // De pé, anda de novo.
+    let x0 = p.pos.x;
+    for _ in 0..5 {
+        p.tick(&w, &t, &Keys { left: true, ..Default::default() });
+    }
+    assert!(p.pos.x != x0);
+}
+
+#[test]
+fn acordar_sem_cama_desloca_no_primeiro_movimento_como_o_java() {
+    // setSize(0.6F, 1.8F) cresce a caixa a partir do canto mínimo da de 0,2: o centro fica 0,2 adiante em x e z, e o
+    // resetPositionToBB do próximo moveEntity leva o pé até lá (o S08 do servidor acerta depois).
+    let (w, t) = (flat_world(), BlockTable::new());
+    let mut p = on_floor(0.5, 0.5);
+    p.try_sleep(&w, (3, 64, 3));
+    p.wake_up(&w, &t);
+    assert_eq!((p.pos.x, p.pos.z), (3.5, 3.5));
+    p.tick(&w, &t, &Keys::default());
+    assert!((p.pos.x - 3.7).abs() < 1e-6 && (p.pos.z - 3.7).abs() < 1e-6, "{:?}", p.pos);
+}
+
+#[test]
+fn animacao_2_acordado_nao_mexe_e_esquece_a_cama() {
+    use crate::cama::Facing;
+    let t = BlockTable::new();
+    let w = bed_world(Facing::South);
+    let mut p = on_floor(1.5, 3.5);
+    p.try_sleep(&w, (1, 64, 1));
+    p.wake_up(&w, &t);
+    assert_eq!(p.sleep.bed, None);
+    // Anda e recebe outra animação 2: fica onde está (no Java voltaria para o lado da cama).
+    p.set_position(DVec3::new(0.5, 64.0, 4.5));
+    p.wake_up(&w, &t);
+    assert_eq!(p.pos, DVec3::new(0.5, 64.0, 4.5));
+    assert!(!p.sleep.sleeping && p.size() == (0.6f32 as f64, 1.8f32 as f64));
 }

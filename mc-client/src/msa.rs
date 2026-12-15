@@ -64,7 +64,7 @@ impl Account {
     pub fn session(&self) -> Option<Session> {
         match self {
             Account::Offline(_) => None,
-            Account::Microsoft { name, uuid, access_token, .. } => Some(Session { name: name.clone(), uuid: uuid.clone(), access_token: access_token.clone() }),
+            Account::Microsoft { name, uuid, access_token, .. } => Some(Session { name: name.clone(), uuid: uuid.clone(), access_token: access_token.clone(), source: None }),
         }
     }
 

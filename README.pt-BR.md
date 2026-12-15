@@ -19,11 +19,15 @@ Para jogar em servidores 1.8 com o jogo vanilla de sempre, mas usando uma fraç�
 
 </div>
 
+> **Este é o ramo `mods`** (cliente vanilla + mods). A versão sem mods está no [`master`](https://github.com/lzofseven/Minecraft-1.8.9-Rust/tree/master); veja [Organização do repositório](#organização-do-repositório).
+
 ---
 
 ## Sumário
 
 - [O que é](#o-que-é)
+- [Organização do repositório](#organização-do-repositório)
+- [Mods](#mods)
 - [Desempenho](#desempenho)
 - [Windows](#windows)
 - [Instalação](#instalação)
@@ -49,6 +53,36 @@ O cliente é um port do jogo original: rede, login, mundo, física, renderizaç�
 | ⚙️ **Opções** | `options.txt` do jogo, pacotes de recursos e as opções gráficas do OptiFine |
 
 <img src="docs/tela-inventario.png" alt="Inventário criativo com o painel de efeitos de poção" width="640">
+
+## Organização do repositório
+
+Tudo fica neste único repositório, todo o código aberto e sob a mesma licença:
+
+| Onde | O quê | Downloads |
+| --- | --- | --- |
+| [`master`](https://github.com/lzofseven/Minecraft-1.8.9-Rust/tree/master) | o cliente vanilla, **sem mods**: Linux e Windows do mesmo código | releases `vX.Y.Z` (instalador Windows) |
+| [`mods`](https://github.com/lzofseven/Minecraft-1.8.9-Rust/tree/mods) | o mesmo cliente **com mods**: mods de HUD, menu de mods (Shift direito), animações de abate, auras, trilhas, pets, gravação de replay | releases `mods-vX.Y.Z` (instalador Windows) |
+| `mc-android/` no `master` | versão **Android** (APK arm64), experimental: precisa de teclado e mouse USB/Bluetooth, ainda sem controles de toque | releases `android-vX.Y.Z` (APK) |
+
+O ramo `mods` é refeito em cima do `master` de tempos em tempos, então recebe todas as correções do vanilla. Nenhum dos
+dois tem fast place, fast break ou outra vantagem de jogo: os mods são só visuais, de HUD e de conforto.
+
+## Mods
+
+Este ramo adiciona um menu de mods (**Shift direito**) ao cliente vanilla. Todo mod pode ser desligado.
+
+- **HUD:** FPS, CPS, teclas, coordenadas, direção, ping, armadura, item na mão, velocidade, relógio, memória,
+  servidor, alcance (distância do último golpe), combo, saturação, contador de itens, recursos do Bed Wars, resource
+  pack, dias, cronômetro, tempo de sessão, efeitos de poção, scoreboard e HUD vanilla móveis.
+- **Visual (só você vê):** animações de abate (vidro, poeira, glitch, supernova, buraco negro), explosões próprias da
+  TNT e da fireball, auras, trilhas, pets, cor do dano, contorno de bloco, hitboxes, nametags, animações 1.7, blur,
+  fullbright, sem névoa, zoom, FOV do perspective, retrovisor, shaderpacks.
+- **Controles:** toggle sprint e sneak, trava de item, botões laterais do mouse no inventário.
+- **Mundo e servidor:** marcadores, hora e clima só no cliente, gravação de replay MCPR, auto GG, overlay do Mush.
+- **Spotify (opcional):** desligado, a não ser que `MINE_RS_SPOT_SERVIDOR` (https) e `MINE_RS_SPOT_CHAVE` apontem
+  para o seu próprio controlador.
+
+Os logs de diagnóstico ficam desligados por padrão (`MINE_RS_DIAG=1` liga).
 
 ## Desempenho
 
@@ -84,7 +118,7 @@ Os gráficos são gerados por [`scripts/gen_docs_graficos.py`](scripts/gen_docs_
 
 ## Windows
 
-1. Baixe o instalador: **[Minecraft-1.8.9-Rust-Instalador.exe](https://github.com/lzofseven/Minecraft-1.8.9-Rust/releases/latest/download/Minecraft-1.8.9-Rust-Instalador.exe)**.
+1. Baixe o instalador: **[Minecraft-1.8.9-Rust-Mods-Instalador.exe](https://github.com/lzofseven/Minecraft-1.8.9-Rust/releases/download/mods-v0.1.6/Minecraft-1.8.9-Rust-Mods-Instalador.exe)**.
 2. Dê dois cliques nele. Não precisa de administrador; o jogo vai para `%LOCALAPPDATA%\Minecraft 1.8.9 Rust`.
 3. Abra pelo atalho **Minecraft 1.8.9 Rust** na Área de Trabalho ou no Menu Iniciar.
 
