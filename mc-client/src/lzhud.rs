@@ -771,11 +771,14 @@ pub fn facing(yaw: f32, style: i32) -> String {
 
 /// Hora local: (dia, mês, hora, minuto, segundo).
 pub fn local_time() -> (i32, i32, i32, i32, i32) {
-    // SAFETY: localtime_r só escreve no `tm` passado.
+    // SAFETY: localtime_r (localtime_s no Windows) só escreve no `tm` passado.
     unsafe {
         let t = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
+        #[cfg(unix)]
         libc::localtime_r(&t, &mut tm);
+        #[cfg(windows)]
+        libc::localtime_s(&mut tm, &t);
         (tm.tm_mday, tm.tm_mon + 1, tm.tm_hour, tm.tm_min, tm.tm_sec)
     }
 }

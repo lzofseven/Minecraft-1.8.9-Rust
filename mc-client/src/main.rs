@@ -17,6 +17,8 @@ mod caixa_preta;
 mod captura;
 mod ping_tab;
 mod cama;
+// Rastro de crash por sinal POSIX (SIGSEGV/SIGBUS): só no Linux e afins; no Windows o pânico já sai no log.
+#[cfg(unix)]
 mod rastro_falha;
 mod camera;
 mod banner;
@@ -223,6 +225,7 @@ fn join_headless(addr: &str, name: &str, session: Option<auth::Session>) -> Resu
 
 fn main() {
     winapp::init();
+    #[cfg(unix)]
     rastro_falha::instalar();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let positional: Vec<&str> = {
