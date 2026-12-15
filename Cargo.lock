@@ -2337,6 +2337,8 @@ dependencies = [
  "image",
  "libc",
  "librespot",
+ "librespot-oauth",
+ "log",
  "mc-net",
  "mc-protocol",
  "mc-render",
