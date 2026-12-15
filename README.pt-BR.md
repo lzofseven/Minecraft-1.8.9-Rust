@@ -30,6 +30,7 @@ Para jogar em servidores 1.8 com o jogo vanilla de sempre, mas usando uma fraç�
 - [Mods](#mods)
 - [Desempenho](#desempenho)
 - [Windows](#windows)
+- [Android (experimental)](#android-experimental)
 - [Instalação](#instalação)
 - [Primeiro uso](#primeiro-uso)
 - [Conta](#conta)
@@ -134,6 +135,17 @@ Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informa
 | `%LOCALAPPDATA%\mine-rs` | jar, sons, cache de skins e terreno guardado |
 
 Se você já tem o Minecraft 1.8.9 no launcher oficial (`%APPDATA%\.minecraft`) ou no Prism Launcher, o jogo usa esses arquivos e não baixa nada. Para gerar o instalador a partir do código (num Linux com `mingw-w64` e `nsis`): `scripts/build-windows.sh`.
+
+## Android (experimental)
+
+`mc-android/` gera o mesmo cliente como APK arm64 (Android 8.0+, Vulkan ou OpenGL ES 3). É o jogo do desktop rodando
+numa `NativeActivity`: precisa de **teclado e mouse USB ou Bluetooth**, ainda não tem controles de toque, e o
+primeiro uso baixa os arquivos do jogo da Mojang como no desktop. Para gerar (Linux, Android SDK + NDK):
+
+```sh
+rustup target add aarch64-linux-android
+scripts/build-android.sh   # -> target/android/minecraft-1.8.9-rust-arm64.apk
+```
 
 ## Instalação
 

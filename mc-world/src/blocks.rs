@@ -142,6 +142,13 @@ pub enum Folhas {
     Inteligentes,
 }
 
+impl Folhas {
+    /// As folhas do vanilla: bonitas nos gráficos bonitos, rápidas nos rápidos.
+    pub fn dos_graficos(fancy: bool) -> Self {
+        if fancy { Folhas::Bonitas } else { Folhas::Rapidas }
+    }
+}
+
 #[derive(Clone)]
 pub struct BlockTable {
     infos: Vec<BlockInfo>,

@@ -30,6 +30,7 @@ Play on 1.8 servers with the same vanilla game, using a fraction of the memory.
 - [Mods](#mods)
 - [Performance](#performance)
 - [Windows](#windows)
+- [Android (experimental)](#android-experimental)
 - [Installation](#installation)
 - [First run](#first-run)
 - [Account](#account)
@@ -134,6 +135,17 @@ If Windows shows "Windows protected your PC", click **More info → Run anyway**
 | `%LOCALAPPDATA%\mine-rs` | jar, sounds, skin cache and saved terrain |
 
 If you already have Minecraft 1.8.9 in the official launcher (`%APPDATA%\.minecraft`) or in Prism Launcher, the game uses those files and downloads nothing. To build the installer from source (on Linux with `mingw-w64` and `nsis`): `scripts/build-windows.sh`.
+
+## Android (experimental)
+
+`mc-android/` builds the same client as an arm64 APK (Android 8.0+, Vulkan or OpenGL ES 3). It is the desktop game
+running in a `NativeActivity`: it needs a **USB or Bluetooth keyboard and mouse**, there are no touch controls yet,
+and the first run downloads the game files from Mojang like on the desktop. To build it (Linux, Android SDK + NDK):
+
+```sh
+rustup target add aarch64-linux-android
+scripts/build-android.sh   # -> target/android/minecraft-1.8.9-rust-arm64.apk
+```
 
 ## Installation
 
