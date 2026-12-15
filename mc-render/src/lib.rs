@@ -7,6 +7,7 @@ pub mod container_tex;
 pub mod items;
 pub mod particle_pass;
 pub mod resources;
+mod escala;
 mod renderer;
 mod sections;
 mod translucent_sort;

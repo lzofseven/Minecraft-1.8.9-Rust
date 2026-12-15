@@ -63,6 +63,8 @@ pub enum Opt {
     /// Não existem no jogo original: malhas simplificadas longe e terreno guardado além da distância.
     Lod,
     LodDistance,
+    /// Resolução interna do mundo 3D em % (a GUI fica nativa).
+    RenderScale,
 }
 
 impl Opt {
@@ -118,6 +120,7 @@ impl Opt {
             RealmsNotifications => ("options.realmsNotifications", false, true, 0.0, 1.0, 0.0),
             Lod => ("LOD", false, true, 0.0, 1.0, 0.0),
             LodDistance => ("Distância LOD", true, false, 0.0, 96.0, 8.0),
+            RenderScale => ("Resolução interna", true, false, RENDER_SCALE_MIN as f32, RENDER_SCALE_MAX as f32, RENDER_SCALE_STEP as f32),
         }
     }
 
@@ -153,6 +156,11 @@ impl Opt {
         self.snap(self.min() + (self.max() - self.min()) * f.clamp(0.0, 1.0))
     }
 }
+
+/// Resolução interna do mundo em %: limites, passo do slider e o padrão (100 = nativa, sem alvo extra).
+pub const RENDER_SCALE_MIN: i32 = 50;
+pub const RENDER_SCALE_MAX: i32 = 100;
+pub const RENDER_SCALE_STEP: i32 = 5;
 
 /// Categorias de som (`SoundCategory`), na ordem do Java.
 pub const SOUND_CATEGORIES: [&str; 9] = ["master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient"];
@@ -271,6 +279,8 @@ pub struct Settings {
     pub lod: bool,
     /// Opção "Distância LOD" em chunks; 0 = desligada (`lodDistance`, só gravada quando ligada).
     pub lod_distance: i32,
+    /// Opção "Resolução interna" em % (`renderScale`, só gravada abaixo de 100).
+    pub render_scale: i32,
     pub keys: Vec<KeyBind>,
     /// Volume por categoria, na ordem de `SOUND_CATEGORIES`.
     pub sound: [f32; 9],
@@ -347,6 +357,7 @@ impl Default for Settings {
             realms_notifications: true,
             lod: false,
             lod_distance: 0,
+            render_scale: RENDER_SCALE_MAX,
             keys: KEYS.iter().map(|&(desc, code, category)| KeyBind { desc, code, default: code, category }).collect(),
             sound: [1.0; 9],
             model_parts: 0x7F,
@@ -499,6 +510,7 @@ impl Settings {
             "realmsNotifications" => self.realms_notifications = b,
             "lod" => self.lod = b,
             "lodDistance" => return set!(self.lod_distance, i()),
+            "renderScale" => return set!(self.render_scale, i().map(|p| p.clamp(RENDER_SCALE_MIN, RENDER_SCALE_MAX))),
             _ => {
                 if let Some(desc) = k.strip_prefix("key_") {
                     if let Some(kb) = self.keys.iter_mut().find(|kb| kb.desc == desc) {
@@ -604,6 +616,9 @@ impl Settings {
         if self.lod_distance > 0 {
             out.push(format!("lodDistance:{}", self.lod_distance));
         }
+        if self.render_scale != RENDER_SCALE_MAX {
+            out.push(format!("renderScale:{}", self.render_scale));
+        }
         out.extend(self.keys.iter().map(|k| format!("key_{}:{}", k.desc, k.code)));
         out.extend(SOUND_CATEGORIES.iter().zip(self.sound).map(|(c, v)| format!("soundCategory_{c}:{}", jf(v))));
         out.extend(MODEL_PARTS.iter().enumerate().map(|(i, p)| format!("modelPart_{p}:{}", self.model_parts & (1 << i) != 0)));
@@ -639,6 +654,7 @@ impl Settings {
             MipmapLevels => self.mipmap_levels as f32,
             RenderDistance => self.render_distance as f32,
             LodDistance => self.lod_distance as f32,
+            RenderScale => self.render_scale as f32,
             StreamBytesPerPixel => self.stream_bytes_per_pixel,
             StreamVolumeMic => self.stream_mic_volume,
             StreamVolumeSystem => self.stream_system_volume,
@@ -664,6 +680,7 @@ impl Settings {
             MipmapLevels => self.mipmap_levels = v as i32,
             RenderDistance => self.render_distance = v as i32,
             LodDistance => self.lod_distance = v as i32,
+            RenderScale => self.render_scale = v as i32,
             StreamBytesPerPixel => self.stream_bytes_per_pixel = v,
             StreamVolumeMic => self.stream_mic_volume = v,
             StreamVolumeSystem => self.stream_system_volume = v,
@@ -741,7 +758,7 @@ impl Settings {
     pub fn display(&self, o: Opt) -> String {
         use Opt::*;
         let s = match o {
-            Lod | LodDistance => format!("{}: ", o.key()),
+            Lod | LodDistance | RenderScale => format!("{}: ", o.key()),
             _ => format!("{}: ", tr(o.key())),
         };
         if o.is_float() {
@@ -764,6 +781,7 @@ impl Settings {
                 ChatHeightUnfocused | ChatHeightFocused => format!("{s}{}px", chat_height(f)),
                 ChatWidth => format!("{s}{}px", chat_width(f)),
                 RenderDistance => format!("{s}{} chunks", f1 as i32),
+                RenderScale => format!("{s}{}%", f1 as i32),
                 LodDistance if f1 == 0.0 => s + &tr("options.off"),
                 LodDistance => format!("{s}{} chunks", f1 as i32),
                 MipmapLevels if f1 == 0.0 => s + &tr("options.off"),
@@ -1136,6 +1154,34 @@ key_key.sprint:33\nkey_key.hotbar.8:-96\nkey_of.key.zoom:0\nsoundCategory_master
         assert_eq!(Opt::MipmapLevels.denormalize(0.6), 2.0);
         assert_eq!(Opt::Sensitivity.denormalize(0.3), 0.3);
         assert_eq!(Opt::Gamma.normalize(10.0), 1.0);
+    }
+
+    #[test]
+    fn resolucao_interna_padrao_e_slider() {
+        let mut s = Settings::default();
+        assert_eq!(s.render_scale, 100);
+        // 100% nao grava nada: o arquivo fica igual ao de antes.
+        assert!(!s.to_text().contains("renderScale"));
+        assert_eq!(Opt::RenderScale.denormalize(0.0), 50.0);
+        assert_eq!(Opt::RenderScale.denormalize(1.0), 100.0);
+        assert_eq!(Opt::RenderScale.denormalize(0.51), 75.0);
+        s.set_float(Opt::RenderScale, 75.0);
+        assert_eq!(s.float(Opt::RenderScale), 75.0);
+        assert!(s.display(Opt::RenderScale).ends_with(": 75%"));
+        assert!(s.to_text().contains("renderScale:75\n"));
+    }
+
+    #[test]
+    fn resolucao_interna_le_do_arquivo_e_limita() {
+        let mut s = Settings::default();
+        s.parse("renderScale:60\n");
+        assert_eq!(s.render_scale, 60);
+        s.parse("renderScale:10\n");
+        assert_eq!(s.render_scale, RENDER_SCALE_MIN);
+        s.parse("renderScale:900\n");
+        assert_eq!(s.render_scale, RENDER_SCALE_MAX);
+        s.parse("renderScale:abc\n");
+        assert_eq!(s.render_scale, RENDER_SCALE_MAX);
     }
 
     #[test]

@@ -3460,6 +3460,7 @@ impl Game {
         self.camera.view_bobbing = s.view_bobbing;
         if let Some(r) = &mut self.renderer {
             r.set_vsync(s.enable_vsync);
+            r.set_escala(s.render_scale as f32 / 100.0);
         }
         if let Some(w) = &self.window {
             if old.as_ref().map(|o| o.fullscreen) != Some(s.fullscreen) && (w.fullscreen().is_some() != s.fullscreen) {

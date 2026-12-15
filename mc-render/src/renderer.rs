@@ -10,7 +10,7 @@ use crate::skygeo::{SkyBlend, SkyDraw, SkyTex, SkyVertex};
 use crate::ui::{UiBatch, UiVertex, UI_H, UI_SIZE};
 use crate::AtlasImage;
 
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const SHADER: &str = r#"
 struct Globals {
@@ -782,9 +782,14 @@ pub struct Renderer {
     /// Seções com malha desenhadas no último quadro (o `C:` do F3).
     pub drawn_sections: std::cell::Cell<usize>,
     present_modes: Vec<wgpu::PresentMode>,
+    /// Alvo reduzido do mundo (só existe com a resolução interna abaixo de 100%).
+    escalador: crate::escala::Escalador,
+    /// Escala pedida pela opção; `MINE_RS_ESCALA` (se válida) manda mais.
+    escala: f32,
+    escala_env: Option<f32>,
 }
 
-fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
+pub(crate) fn create_depth(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("depth"),
@@ -1165,7 +1170,9 @@ impl Renderer {
         let sec_ib = crate::arena::Pool::new(&device, "secoes_i", 4, wgpu::BufferUsages::INDEX, 3 << 19, device.limits().max_buffer_size);
         let indirect = FrameBuf::new(&device, wgpu::BufferUsages::INDIRECT);
         let multi_draw = device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT);
-        Ok(Self {
+        let escalador = crate::escala::Escalador::new(&device, ui_format);
+        let escala_env = crate::escala::do_ambiente();
+        let mut r = Self {
             shader,
             sky_layout,
             sky_pipes: HashMap::new(),
@@ -1232,7 +1239,12 @@ impl Renderer {
             adapter_info: info.clone(),
             drawn_sections: std::cell::Cell::new(0),
             present_modes: caps.present_modes.clone(),
-        })
+            escalador,
+            escala: crate::escala::ESCALA_MAX,
+            escala_env,
+        };
+        r.aplicar_escala();
+        Ok(r)
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -1255,6 +1267,20 @@ impl Renderer {
         }
     }
 
+    /// Resolução interna do mundo (1.0 = nativa). Recria o alvo reduzido só se o tamanho mudou.
+    pub fn set_escala(&mut self, e: f32) {
+        let e = crate::escala::limitar(e);
+        if self.escala != e {
+            self.escala = e;
+            self.aplicar_escala();
+        }
+    }
+
+    fn aplicar_escala(&mut self) {
+        let e = self.escala_env.unwrap_or(self.escala);
+        self.escalador.ajustar(&self.device, self.config.width, self.config.height, e);
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) {
         if w == 0 || h == 0 {
             return;
@@ -1266,6 +1292,7 @@ impl Renderer {
             None => self.surface.configure(&self.device, &self.config),
         }
         self.depth = create_depth(&self.device, w, h);
+        self.aplicar_escala();
         self.queue.write_buffer(&self.crosshair, 0, bytemuck::cast_slice(&crosshair_vertices(w, h)));
     }
 
@@ -1901,16 +1928,22 @@ impl Renderer {
         self.particles.upload(&self.queue, f.particles);
 
         let mut enc = self.device.create_command_encoder(&Default::default());
+        // Abaixo de 100% o mundo e a mão vão para o alvo reduzido; a GUI e a mira ficam no quadro nativo.
+        let reduzido = self.escalador.alvo();
+        let (mundo_cor, mundo_depth) = match reduzido {
+            Some(a) => (&a.cor, &a.depth),
+            None => (&target, &self.depth),
+        };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mundo"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
+                    view: mundo_cor,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: sky.fog_color[0] as f64, g: sky.fog_color[1] as f64, b: sky.fog_color[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: mundo_depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -2037,7 +2070,7 @@ impl Renderer {
                 }
             }
 
-            if f.crosshair && f.hand.is_none() {
+            if f.crosshair && f.hand.is_none() && reduzido.is_none() {
                 // O pipeline da mira pede o grupo 0 mesmo sem textura: nada garante que outro desenho o pôs.
                 pass.set_bind_group(0, &self.blocks_bg, &[]);
                 pass.set_pipeline(&self.overlay);
@@ -2050,13 +2083,13 @@ impl Renderer {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mão"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
+                    view: mundo_cor,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 // GlStateManager.clear(256): a mão não entra nos blocos.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: mundo_depth,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
@@ -2082,9 +2115,35 @@ impl Renderer {
                 }
             }
             // A mira é da GUI: vem depois da mão.
-            if f.crosshair {
+            if f.crosshair && reduzido.is_none() {
                 // Sem nada da mão desenhado (pedaços ainda carregando) o grupo 0 não foi posto neste passe.
                 pass.set_bind_group(0, &self.blocks_hand_bg, &[]);
+                pass.set_pipeline(&self.overlay);
+                pass.set_vertex_buffer(0, self.crosshair.slice(..));
+                pass.draw(0..12, 0..1);
+            }
+        }
+        if let Some(a) = reduzido {
+            self.escalador.ampliar(&mut enc, a, &target);
+            // A mira inverte a cor do fundo já ampliado, com a espessura nativa.
+            if f.crosshair {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mira"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    // O pipeline da mira declara profundidade (sem teste nem escrita): o passe precisa de uma.
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_bind_group(0, &self.blocks_bg, &[]);
                 pass.set_pipeline(&self.overlay);
                 pass.set_vertex_buffer(0, self.crosshair.slice(..));
                 pass.draw(0..12, 0..1);
