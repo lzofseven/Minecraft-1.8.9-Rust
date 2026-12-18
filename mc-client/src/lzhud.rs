@@ -313,12 +313,21 @@ impl LzFont {
         self.font.pt_to_px_scale(self.size * s)?;
         let top = ATLAS_Y + self.region * ATLAS_H;
         let (aw, ah) = (ATLAS_W * k, ATLAS_H * k);
+        // Só o que alguma das fontes desenha: os controles do Latin-1 e os símbolos sem reserva (o Android não tem a
+        // DejaVu) saíam como o quadrado do ".notdef" e gastavam a faixa.
+        let lista: Vec<char> = chars().filter(|&c| self.face(c).glyph_id(c).0 != 0).collect();
+        // Escala do raster: a da GUI, ou menor quando os glifos não cabem na faixa. Com a GUI grande e o atlas 1x (o
+        // celular) a faixa enchia antes das letras acentuadas, e "ó", "ç", "ã" sumiam do menu de mods.
+        let mut r = s;
+        while r > 1.0 && !self.cabe(&lista, r, aw, ah) {
+            r = (r * 0.9).max(1.0);
+        }
         let mut rgba = vec![0u8; (aw * ah * 4) as usize];
         let (mut x, mut y, mut row) = (1u32, 1u32, 0u32);
         self.glyphs.clear();
-        for c in chars() {
+        for c in lista {
             let face = self.face(c);
-            let Some(scale) = face.pt_to_px_scale(self.size * s) else { continue };
+            let Some(scale) = face.pt_to_px_scale(self.size * r) else { continue };
             let g = face.glyph_id(c).with_scale_and_position(scale, point(0.0, 0.0));
             let Some(og) = face.outline_glyph(g) else { continue };
             let b = og.px_bounds();
@@ -339,7 +348,7 @@ impl LzFont {
             let kf = k as f32;
             self.glyphs.insert(c, Glyph {
                 uv: [x as f32 / kf, top as f32 + y as f32 / kf, gw as f32 / kf, gh as f32 / kf],
-                rect: [b.min.x / s, b.min.y / s, gw as f32 / s, gh as f32 / s],
+                rect: [b.min.x / r, b.min.y / r, gw as f32 / r, gh as f32 / r],
             });
             x += gw + 1;
             row = row.max(gh);
@@ -348,6 +357,34 @@ impl LzFont {
         let used = (y + row + 1).min(ah);
         rgba.truncate((aw * used * 4) as usize);
         Some((0, top, aw, used, rgba))
+    }
+
+    /// Tamanho em px físicos do glifo de `c` rasterizado na escala `r` (`None`: sem desenho, como o espaço).
+    fn caixa(&self, c: char, r: f32) -> Option<(u32, u32)> {
+        let face = self.face(c);
+        let scale = face.pt_to_px_scale(self.size * r)?;
+        let og = face.outline_glyph(face.glyph_id(c).with_scale_and_position(scale, point(0.0, 0.0)))?;
+        let b = og.px_bounds();
+        Some((b.width().ceil() as u32, b.height().ceil() as u32))
+    }
+
+    /// Os glifos de `lista` na escala `r` cabem numa faixa `aw` x `ah`, na mesma arrumação do `build`.
+    fn cabe(&self, lista: &[char], r: f32, aw: u32, ah: u32) -> bool {
+        let (mut x, mut y, mut row) = (1u32, 1u32, 0u32);
+        for &c in lista {
+            let Some((gw, gh)) = self.caixa(c, r) else { continue };
+            if x + gw + 1 > aw {
+                x = 1;
+                y += row + 1;
+                row = 0;
+            }
+            if y + gh + 1 > ah {
+                return false;
+            }
+            x += gw + 1;
+            row = row.max(gh);
+        }
+        true
     }
 
     /// Um trecho sem códigos, a partir de (x, y) (topo do texto), com a cor ARGB literal.
@@ -1291,6 +1328,33 @@ mod tests {
         // Preso dentro da tela: 732 + largura não cabe em 640.
         assert_eq!(bounds(&a.style, (40.0, 90.0), 640, 360), (600.0, 270.0));
         assert_eq!(shadow_of(0xFFFFFFFF) >> 24, 230);
+    }
+
+    /// GUI 6x num atlas 1x (celular de tela grande): os acentos do português têm glifo e todos cabem na faixa.
+    #[test]
+    fn acentos_na_gui_grande() {
+        let semi = font_embutida("Inter-SemiBold.ttf").unwrap().to_vec();
+        for (size, over) in [(9.0, 4.0), (11.0, 3.0), (16.0, 3.0)] {
+            let mut f = LzFont::from_bytes(semi.clone(), size, over, 1).unwrap();
+            for gui in [1, 2, 4, 6, 8] {
+                let (_, _, w, h, rgba) = f.build(gui, 1, 0).unwrap();
+                assert_eq!(rgba.len() as u32, w * h * 4);
+                assert!(h <= ATLAS_H, "{size} {gui}: {h}");
+                for c in "ÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõçàÀüÜ?A".chars() {
+                    assert!(f.glyphs.contains_key(&c), "{size} pt, GUI {gui}: '{c}' sem glifo");
+                }
+                // Na GUI pequena nada encolhe: o glifo do "M" tem o tamanho da GUI (px físicos = px de GUI x escala).
+                let m = f.glyphs[&'M'];
+                assert!(m.rect[2] > 0.0 && m.uv[2] > 0.0);
+            }
+        }
+        // Na escala 2 a faixa sobra: o raster é o da GUI (rect em px de GUI = físicos / 2).
+        let mut f = LzFont::from_bytes(semi, 9.0, 4.0, 0).unwrap();
+        f.build(2, 1, 0).unwrap();
+        let m = f.glyphs[&'M'];
+        assert!((m.rect[2] - m.uv[2] / 2.0).abs() < 1e-4);
+        // Mesma chave, nada a refazer.
+        assert!(f.build(2, 1, 0).is_none());
     }
 
     #[test]
