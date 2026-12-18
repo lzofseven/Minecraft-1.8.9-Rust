@@ -25,6 +25,18 @@ impl LzConfig {
         }
     }
 
+    /// Grava `assets/lztweaks-padrao.cfg` em [`LzConfig::path`] quando ainda não há arquivo (nunca sobrescreve).
+    pub fn semear_padrao() -> std::io::Result<()> {
+        let path = Self::path();
+        if path.exists() {
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Self::write_text(&path, include_str!("../assets/lztweaks-padrao.cfg"))
+    }
+
     /// Lê o arquivo de [`LzConfig::path`].
     pub fn load() -> Self {
         std::fs::read_to_string(Self::path()).map(|t| Self::parse(&t)).unwrap_or_default()

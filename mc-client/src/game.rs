@@ -506,6 +506,13 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     println!("{} texturas carregadas de {}", table.textures.len(), opts.jar.display());
 
     crate::lang::install(&settings.language, crate::lang::en_us_text().as_deref());
+    // Android: não há LzTweaks Java para gerar o lztweaks.cfg, e sem ele todo mod fica desligado (`present()`): o menu
+    // do Shift direito, o overlay do G e a HUD sumiam. Na primeira vez grava a config padrão que vai no APK.
+    if cfg!(target_os = "android") {
+        if let Err(e) = crate::lzcfg::LzConfig::semear_padrao() {
+            eprintln!("lztweaks.cfg: não deu para gravar o padrão ({e})");
+        }
+    }
     // Tema único: Clássico e Grafite saíram; o cfg passa a dizer Vidro (o Mush lê o mesmo `tema`).
     if let Err(e) = crate::lzcfg::LzConfig::migrate() {
         eprintln!("lztweaks.cfg: não deu para migrar o tema ({e})");
