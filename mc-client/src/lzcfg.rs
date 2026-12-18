@@ -479,6 +479,87 @@ impl VanillaHud {
     }
 }
 
+/// `mod_titulos`: o título, o subtítulo e a action bar do `GuiIngame`, cada um movido (`<id>X/Y`, deslocamento a
+/// partir do lugar original), com tamanho (`<id>Scale`, multiplica a escala do Minecraft), escondido (`<id>`), com ou
+/// sem sombra (`<id>Sombra`) e com um fundo escuro opcional (`<id>Fundo`).
+pub const TITULO_IDS: [&str; 3] = ["title", "subtitle", "actionbar"];
+pub const TITULO_NAMES: [&str; 3] = ["Título", "Subtítulo", "Action bar"];
+/// Ids das peças no Editor de HUD.
+pub const TITULO_TARGETS: [&str; 3] = ["ttitle", "tsubtitle", "tactionbar"];
+/// O que o Editar HUD mostra no lugar de cada peça quando o servidor não mandou nada.
+pub const TITULO_EXEMPLOS: [&str; 3] = ["Título", "Subtítulo", "Mensagem da action bar"];
+/// A sombra do Minecraft: título e subtítulo com, action bar sem.
+pub const TITULO_SOMBRA: [bool; 3] = [true, true, false];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Titulos {
+    pub hide: [bool; 3],
+    pub off: [(i32, i32, f32); 3],
+    pub sombra: [bool; 3],
+    pub fundo: [bool; 3],
+}
+
+impl Default for Titulos {
+    /// Igual ao Minecraft (o mod desligado).
+    fn default() -> Self {
+        Self { hide: [false; 3], off: [(0, 0, 1.0); 3], sombra: TITULO_SOMBRA, fundo: [false; 3] }
+    }
+}
+
+impl Titulos {
+    /// A escala do Minecraft de cada peça: título 4x, subtítulo 2x, action bar 1x.
+    pub const ESCALA: [f32; 3] = [4.0, 2.0, 1.0];
+
+    pub fn from(c: &LzConfig) -> Option<Self> {
+        let m = "mod_titulos";
+        if !(c.present() && c.bool(m, "enabled", true)) {
+            return None;
+        }
+        let mut t = Self::default();
+        for (i, id) in TITULO_IDS.iter().enumerate() {
+            t.hide[i] = c.bool(m, id, false);
+            let s = c.float(m, &format!("{id}Scale"), 1.0);
+            let s = if s.is_finite() { s.clamp(0.25, 5.0) } else { 1.0 };
+            t.off[i] = (c.int(m, &format!("{id}X"), 0).clamp(-4000, 4000), c.int(m, &format!("{id}Y"), 0).clamp(-4000, 4000), s);
+            t.sombra[i] = c.bool(m, &format!("{id}Sombra"), TITULO_SOMBRA[i]);
+            t.fundo[i] = c.bool(m, &format!("{id}Fundo"), false);
+        }
+        Some(t)
+    }
+
+    /// A escala final da peça `i` (a do Minecraft vezes o tamanho escolhido).
+    pub fn escala(&self, i: usize) -> f32 {
+        Self::ESCALA[i] * self.off[i].2
+    }
+
+    /// `GuiIngame.renderGameOverlay`: a linha de cima de cada texto na tela de altura `h` (título `cy - 10·4`, subtítulo
+    /// `cy + 5·2`, action bar `h - 68 - 4`), com `cy` a metade da altura arredondada para baixo.
+    fn base_y(i: usize, h: i32) -> i32 {
+        let cy = h / 2;
+        match i {
+            0 => cy - 40,
+            1 => cy + 10,
+            _ => h - 72,
+        }
+    }
+
+    /// Onde o texto da peça `i` fica na tela `w` x `h`: centrado como no Minecraft (`-(largura / 2) · escala`, a metade
+    /// inteira) e deslocado. `largura` é a do texto na fonte, sem escala. A altura é a da linha (8 px vezes a escala).
+    pub fn caixa(&self, i: usize, w: i32, h: i32, largura: i32) -> [f32; 4] {
+        let s = self.escala(i);
+        let meia = (largura / 2) as f32 * s;
+        let (ox, oy) = Self::origem(i, w, h, meia * 2.0);
+        let (dx, dy, _) = self.off[i];
+        [(ox + dx) as f32, (oy + dy) as f32, meia * 2.0, 8.0 * s]
+    }
+
+    /// O canto de cima à esquerda da peça sem deslocamento, para uma caixa de largura `larg` (já com a escala): o que o
+    /// editor desconta da posição para gravar `<id>X/Y`.
+    pub fn origem(i: usize, w: i32, h: i32, larg: f32) -> (i32, i32) {
+        ((w / 2) - (larg / 2.0).ceil() as i32, Self::base_y(i, h))
+    }
+}
+
 impl Default for Visuals {
     fn default() -> Self {
         Self {
@@ -842,6 +923,26 @@ mod tests {
         let d = Visuals::from(&LzConfig::default(), "", false);
         assert!(d.fog && d.sky && d.rain && d.weather && d.dynamic_fov && d.hurtcam && d.hud_food);
         assert!(d.anim_portal && d.anim_terrain && d.rain_splash && d.connected_textures && d.hidden_particles == 0 && d.clouds_of == 0);
+    }
+
+    #[test]
+    fn titulos_padrao_igual_ao_minecraft_e_cfg_ruim_contido() {
+        // O cfg padrão (e o arquivo sem a seção) dão o Minecraft; desligado, `None`.
+        let padrao = LzConfig::parse(include_str!("../assets/lztweaks-padrao.cfg"));
+        assert_eq!(Titulos::from(&padrao), Some(Titulos::default()));
+        assert_eq!(Titulos::from(&LzConfig::parse("mod_fps {\n    B:enabled=true\n}\n")), Some(Titulos::default()));
+        assert_eq!(Titulos::from(&LzConfig::parse("mod_titulos {\n    B:enabled=false\n}\n")), None);
+        let t = Titulos::from(&LzConfig::parse(
+            "mod_titulos {\n    D:titleScale=NaN\n    D:subtitleScale=99\n    I:actionbarX=999999\n    B:actionbarSombra=true\n    B:subtitle=true\n}\n",
+        ))
+        .unwrap();
+        assert_eq!((t.off[0].2, t.off[1].2, t.off[2].0), (1.0, 5.0, 4000));
+        assert!(t.sombra[2] && t.hide[1] && !t.hide[0]);
+        // Caixa e origem: com deslocamento zero a caixa começa na origem; a largura ímpar perde meio pixel como no Java.
+        let d = Titulos::default();
+        assert_eq!(d.caixa(2, 200, 200, 7), [97.0, 128.0, 6.0, 8.0]);
+        assert_eq!(d.caixa(0, 200, 200, 18), [64.0, 60.0, 72.0, 32.0]);
+        assert_eq!(Titulos::origem(1, 200, 201, 30.0), (85, 110));
     }
 
     /// As opções novas do menu de vídeo: cada chave do OptiFine muda o campo certo do `Visuals`.

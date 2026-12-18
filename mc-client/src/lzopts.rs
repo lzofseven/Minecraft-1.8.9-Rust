@@ -673,6 +673,20 @@ pub fn module_options(id: &str) -> Vec<Opt> {
             }
             v
         }
+        "titulos" => {
+            // Título, subtítulo e action bar: a posição é no Editar HUD (arrastar; a roda muda o tamanho).
+            let mut v = b.header("Posição").info("Mover", Info::Fixed("Arraste cada texto no Editar HUD (botão abaixo)"));
+            for i in 0..crate::lzcfg::TITULO_IDS.len() {
+                let id = crate::lzcfg::TITULO_IDS[i];
+                v = v
+                    .header(crate::lzcfg::TITULO_NAMES[i])
+                    .flag(id, "Esconder", false)
+                    .range_s(&format!("{id}Scale"), "Tamanho", 1.0, 0.5, 3.0, 0.05, "x")
+                    .flag(&format!("{id}Sombra"), "Sombra", crate::lzcfg::TITULO_SOMBRA[i])
+                    .flag(&format!("{id}Fundo"), "Fundo escuro", false);
+            }
+            v
+        }
         "zoom" => b
             .bind("key.lztweaks.zoom", "Tecla")
             .legacy("zoom", "nivel", "Aproximação", 'D', "4.0", 1.5, 30.0, 0.5)
@@ -762,6 +776,12 @@ pub fn module_defaults(id: &str, hud: bool) -> Vec<(String, char, String)> {
     }
     if id == "vanillahud" {
         for v in VANILLA_IDS {
+            out.push((format!("{v}X"), 'I', "0".into()));
+            out.push((format!("{v}Y"), 'I', "0".into()));
+        }
+    }
+    if id == "titulos" {
+        for v in crate::lzcfg::TITULO_IDS {
             out.push((format!("{v}X"), 'I', "0".into()));
             out.push((format!("{v}Y"), 'I', "0".into()));
         }

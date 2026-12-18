@@ -753,6 +753,7 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
     game.entities.ping_style = crate::lzcfg::NameStyle::ping_above(&lzc);
     game.lz_huds = crate::lzhud::LzHuds::from(&lzc);
     game.hud.lz_vanilla = crate::lzcfg::VanillaHud::from(&lzc);
+    game.hud.lz_titulos = crate::lzcfg::Titulos::from(&lzc);
     game.lz_perf(&lzc);
     game.apply_lz_glass(&lzc);
     let (mush_key, busca_key) = mush_keys(&game.menu.settings);
@@ -6254,7 +6255,10 @@ impl Game {
         }
         let labels = |id: &str| match crate::lzcfg::VANILLA_TARGETS.iter().position(|t| *t == id) {
             Some(i) => crate::lzcfg::VANILLA_NAMES[i],
-            None => crate::lzmenu::MODULES.iter().find(|m| m.id == id).map_or("", |m| m.title),
+            None => match crate::lzcfg::TITULO_TARGETS.iter().position(|t| *t == id) {
+                Some(i) => crate::lzcfg::TITULO_NAMES[i],
+                None => crate::lzmenu::MODULES.iter().find(|m| m.id == id).map_or("", |m| m.title),
+            },
         };
         h.huds.clear();
         let hud = &self.hud;
@@ -6345,6 +6349,7 @@ impl Game {
         self.hud.lz_scoreboard = ScoreboardHud::from(lzc);
         self.hud.lz_potions = PotionHud::from(lzc);
         self.hud.lz_vanilla = VanillaHud::from(lzc);
+        self.hud.lz_titulos = crate::lzcfg::Titulos::from(lzc);
         self.lz_perf(lzc);
         self.hud.chat.lz = LzChat::from(lzc);
         self.hud.chat_persist.cfg = crate::chat_persist::ChatPersistCfg::from(lzc);

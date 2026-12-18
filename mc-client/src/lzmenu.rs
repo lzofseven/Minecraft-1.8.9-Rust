@@ -60,6 +60,7 @@ pub const MODULES: &[Module] = &[
     m("sprint", "Toggle Sprint", "Corrida alternável por uma tecla", "Controles", (301, 0), ("mod_sprint", "enabled", false), true, true),
     m("scoreboard", "Scoreboard", "Placar lateral: posição, tamanho, cores", "HUD", (323, 0), ("mod_scoreboard", "enabled", true), true, true),
     m("potions", "Poções", "Efeitos ativos e duração", "HUD", (373, 0), ("pocoes", "mostrar", true), true, false),
+    m("titulos", "Títulos", "Título, subtítulo e action bar: posição, tamanho, sombra e fundo", "HUD", (421, 0), ("mod_titulos", "enabled", true), true, false),
     m("crosshair", "Mira", "Formato, tamanho e cor", "PvP", (261, 0), ("mod_crosshair", "enabled", false), true, false),
     m("hitbox", "Hitboxes", "Caixas de colisão coloridas", "PvP", (341, 0), ("mod_hitbox", "enabled", false), true, false),
     m("tnttimer", "TNT Timer", "Tempo estimado até a explosão da TNT", "PvP", (388, 0), ("mod_tnttimer", "enabled", false), false, false),
@@ -1604,7 +1605,7 @@ impl LzMenu {
     fn mod_footer(k: &Kit, md: &Module, has_opts: bool) -> (Option<[f32; 4]>, Option<[f32; 4]>) {
         let mut bx = X1;
         let mut hud = None;
-        if md.hud || md.id == "potions" {
+        if md.hud || md.id == "potions" || md.id == "titulos" {
             let w = k.button_w("Editar HUD");
             bx -= w;
             hud = Some([bx, FOOT_Y, w, FOOT_H]);
@@ -1802,6 +1803,9 @@ impl LzMenu {
         if let Some(i) = crate::lzcfg::VANILLA_TARGETS.iter().position(|t| *t == id) {
             return ("mod_vanillahud".to_string(), format!("{}Scale", crate::lzcfg::VANILLA_IDS[i]));
         }
+        if let Some(i) = crate::lzcfg::TITULO_TARGETS.iter().position(|t| *t == id) {
+            return ("mod_titulos".to_string(), format!("{}Scale", crate::lzcfg::TITULO_IDS[i]));
+        }
         if id == "potions" { ("pocoes".to_string(), "escala".to_string()) } else { (format!("mod_{id}"), "scale".to_string()) }
     }
 
@@ -1817,6 +1821,13 @@ impl LzMenu {
                 (b[0], b[1])
             }, |v| v.frame_origin(i, w, h));
             return (format!("{k}X"), format!("{k}Y"), o);
+        }
+        // Título, subtítulo e action bar ficam centrados: a origem depende da largura do texto, a da caixa no editor.
+        if let Some(i) = crate::lzcfg::TITULO_TARGETS.iter().position(|t| *t == id) {
+            let k = crate::lzcfg::TITULO_IDS[i];
+            let (w, h) = (self.size.0.ceil() as i32, self.size.1.ceil() as i32);
+            let larg = self.host.huds.iter().find(|t| t.id == id).map_or(0.0, |t| t.b[2]);
+            return (format!("{k}X"), format!("{k}Y"), crate::lzcfg::Titulos::origem(i, w, h, larg));
         }
         ("x".to_string(), "y".to_string(), (0, 0))
     }
@@ -2196,7 +2207,13 @@ impl LzMenu {
                 }
                 HudClick::Options(id) => {
                     // As peças da HUD do Minecraft abrem o módulo "HUD do Minecraft".
-                    let id = if crate::lzcfg::VANILLA_TARGETS.contains(&id) { "vanillahud" } else { id };
+                    let id = if crate::lzcfg::VANILLA_TARGETS.contains(&id) {
+                        "vanillahud"
+                    } else if crate::lzcfg::TITULO_TARGETS.contains(&id) {
+                        "titulos"
+                    } else {
+                        id
+                    };
                     if let Some(i) = MODULES.iter().position(|m| m.id == id) {
                         push = Some(Box::new(move |s: &mut Self| s.open_module(i)));
                     }

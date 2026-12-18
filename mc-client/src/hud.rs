@@ -165,6 +165,8 @@ pub struct Hud {
     pub lz_covered: bool,
     /// `mod_vanillahud`: peças da HUD escondidas, movidas e escaladas.
     pub lz_vanilla: Option<crate::lzcfg::VanillaHud>,
+    /// `mod_titulos`: posição, tamanho, sombra e fundo do título, do subtítulo e da action bar (`None`: o Minecraft).
+    pub lz_titulos: Option<crate::lzcfg::Titulos>,
     /// Caixas do placar e das poções neste quadro (id, caixa, tamanho) e se o editor de HUD está aberto.
     pub lz_bounds: Vec<(&'static str, [f32; 4], f32)>,
     pub editing_huds: bool,
@@ -263,6 +265,7 @@ impl Default for Hud {
             lz_potions: if cfg!(test) { None } else { crate::lzcfg::PotionHud::from(&crate::lzcfg::LzConfig::load()) },
             lz_covered: false,
             lz_vanilla: None,
+            lz_titulos: None,
             lz_bounds: Vec::new(),
             editing_huds: false,
         }
@@ -1038,28 +1041,31 @@ impl Hud {
     }
 
     fn draw_action_bar(&mut self, ui: &mut UiBatch, cx: f32, h: f32, partial: f32) {
-        let Some((text, start)) = &self.action_bar else { return };
-        let age = (self.ticks - start) as f32 + partial;
-        if age > 60.0 {
-            self.action_bar = None;
-            return;
+        let mut texto = None;
+        if let Some((text, start)) = &self.action_bar {
+            let age = (self.ticks - start) as f32 + partial;
+            if age > 60.0 {
+                self.action_bar = None;
+            } else {
+                let alpha = Self::fade_alpha(age, 60.0);
+                if alpha > 8 {
+                    texto = Some((text.clone(), alpha));
+                }
+            }
         }
-        let alpha = Self::fade_alpha(age, 60.0);
-        if alpha > 8 {
-            // GuiIngame (e GuiIngameForge.renderRecordOverlay): `drawString(s, -getStringWidth(s) / 2, -4, cor)`,
-            // metade inteira da largura e sem sombra.
-            let text = text.clone();
-            let half = ui.string_width(&text) / 2;
-            ui.text(cx - half as f32, h - 68.0 - 4.0, &text, (alpha << 24) | 0xFFFFFF, false);
+        // GuiIngame (e GuiIngameForge.renderRecordOverlay): `drawString(s, -getStringWidth(s) / 2, -4, cor)`, metade
+        // inteira da largura e sem sombra (o `mod_titulos` muda a sombra, o lugar e o tamanho).
+        if let Some((s, a)) = texto.or_else(|| self.titulo_exemplo(2)) {
+            self.draw_titulo(ui, 2, &s, a, (cx * 2.0) as i32, h as i32);
         }
     }
 
-    fn draw_title(&mut self, ui: &mut UiBatch, cx: f32, h: f32, partial: f32) {
-        // GuiIngame.renderGameOverlay: o alfa sai do titlesTimer com os tempos atuais (divisão por zero como o
-        // Java: o `as` do Rust satura igual ao `(int)` de float).
+    /// GuiIngame.renderGameOverlay: o alfa sai do titlesTimer com os tempos atuais (divisão por zero como o Java: o
+    /// `as` do Rust satura igual ao `(int)` de float). 0 sem título.
+    fn title_alpha(&self, partial: f32) -> u32 {
         let t = &self.title;
         if t.timer <= 0 {
-            return;
+            return 0;
         }
         let (fi, st, fo) = self.title_times;
         let f = t.timer as f32 - partial;
@@ -1070,16 +1076,49 @@ impl Hud {
         if t.timer <= fo {
             a = (f * 255.0 / fo as f32) as i32;
         }
-        let a = a.clamp(0, 255) as u32;
-        if a <= 8 {
+        a.clamp(0, 255) as u32
+    }
+
+    fn draw_title(&mut self, ui: &mut UiBatch, cx: f32, h: f32, partial: f32) {
+        let a = self.title_alpha(partial);
+        for i in 0..2 {
+            let texto = if a > 8 { if i == 0 { self.title.title.clone() } else { self.title.subtitle.clone() } } else { String::new() };
+            // GuiIngame: título 4x em `cy - 10·4`, subtítulo 2x em `cy + 5·2`, os dois com sombra.
+            let peca = if texto.is_empty() { self.titulo_exemplo(i) } else { Some((texto, a)) };
+            if let Some((s, a)) = peca {
+                self.draw_titulo(ui, i, &s, a, (cx * 2.0) as i32, h as i32);
+            }
+        }
+    }
+
+    /// No Editar HUD com o `mod_titulos`, a peça `i` sem texto agora mostra um exemplo para dar o que arrastar.
+    fn titulo_exemplo(&self, i: usize) -> Option<(String, u32)> {
+        (self.editing_huds && self.lz_titulos.is_some_and(|t| !t.hide[i])).then(|| (crate::lzcfg::TITULO_EXEMPLOS[i].to_string(), 255))
+    }
+
+    /// A peça `i` do `mod_titulos` (título, subtítulo, action bar) com o alfa `a` na tela `w` x `h`; sem o mod, igual
+    /// ao Minecraft. No Editar HUD a caixa vira alvo.
+    fn draw_titulo(&mut self, ui: &mut UiBatch, i: usize, text: &str, a: u32, w: i32, h: i32) {
+        let t = self.lz_titulos.unwrap_or_default();
+        if t.hide[i] {
             return;
         }
-        let (title, subtitle) = (t.title.clone(), t.subtitle.clone());
-        let cy = (h / 2.0).floor();
-        let tw = (ui.text_width(&title) as i32 / 2) as f32 * 4.0;
-        ui.text_scaled(cx - tw, cy - 10.0 * 4.0, &title, (a << 24) | 0xFFFFFF, true, 4.0);
-        let sw = (ui.text_width(&subtitle) as i32 / 2) as f32 * 2.0;
-        ui.text_scaled(cx - sw, cy + 5.0 * 2.0, &subtitle, (a << 24) | 0xFFFFFF, true, 2.0);
+        let largura = ui.string_width(text);
+        let [x, y, bw, bh] = t.caixa(i, w, h, largura);
+        let s = t.escala(i);
+        if t.fundo[i] && !text.is_empty() {
+            let p = s.clamp(1.0, 4.0) + 1.0;
+            ui.rect(x - p, y - p, bw + 2.0 * p, bh + 2.0 * p, ((a * 0x60 / 255) << 24) & 0xFF00_0000);
+        }
+        let cor = (a << 24) | 0xFFFFFF;
+        if s == 1.0 {
+            ui.text(x, y, text, cor, t.sombra[i]);
+        } else {
+            ui.text_scaled(x, y, text, cor, t.sombra[i], s);
+        }
+        if self.editing_huds && self.lz_titulos.is_some() {
+            self.lz_bounds.push((crate::lzcfg::TITULO_TARGETS[i], [x, y, bw, bh], t.off[i].2));
+        }
     }
 
     /// `GuiNewChat.drawChat`.
@@ -1183,6 +1222,77 @@ pub fn hide_under(ui: &mut UiBatch, mark: mc_render::ui::UiMark, cover: Option<[
 mod tests {
     use super::*;
     use mc_render::ui::Font;
+
+    fn x_min(ui: &UiBatch) -> f32 {
+        ui.vertices.iter().map(|v| v.pos[0]).fold(f32::INFINITY, f32::min)
+    }
+
+    #[test]
+    fn titulos_sem_mod_ficam_no_lugar_do_minecraft_e_o_mod_move_escala_e_esconde() {
+        let mut hud = Hud::default();
+        let mut ui = UiBatch::new(Font::fixed_width(6));
+        hud.title.title = "abc".into();
+        hud.title.timer = 50;
+        hud.title_times = (10, 70, 20);
+        // "abc" = 18 px: título 4x em 100 - 9·4 = 64, linha de cima em 100 - 40 = 60.
+        hud.draw_title(&mut ui, 100.0, 200.0, 0.0);
+        assert_eq!(x_min(&ui), 64.0);
+        let y0 = ui.vertices.iter().map(|v| v.pos[1]).fold(f32::INFINITY, f32::min);
+        assert_eq!(y0, 60.0);
+        // Com o mod: 10 px para a direita, 5 para cima e metade do tamanho (2x): 100 - 9·2 + 10 = 92.
+        let mut t = crate::lzcfg::Titulos::default();
+        t.off[0] = (10, -5, 0.5);
+        hud.lz_titulos = Some(t);
+        ui.clear();
+        hud.draw_title(&mut ui, 100.0, 200.0, 0.0);
+        assert_eq!(x_min(&ui), 92.0);
+        // Escondido: nada.
+        t.hide[0] = true;
+        hud.lz_titulos = Some(t);
+        ui.clear();
+        hud.draw_title(&mut ui, 100.0, 200.0, 0.0);
+        assert!(ui.vertices.is_empty());
+    }
+
+    #[test]
+    fn editor_mostra_exemplo_e_caixa_das_tres_pecas_so_com_o_mod() {
+        let mut hud = Hud::default();
+        let mut ui = UiBatch::new(Font::fixed_width(6));
+        hud.editing_huds = true;
+        // Sem o mod e sem texto: nada e nenhum alvo.
+        hud.draw_title(&mut ui, 100.0, 200.0, 0.0);
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        assert!(ui.vertices.is_empty() && hud.lz_bounds.is_empty());
+        hud.lz_titulos = Some(crate::lzcfg::Titulos::default());
+        hud.draw_title(&mut ui, 100.0, 200.0, 0.0);
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        let ids: Vec<_> = hud.lz_bounds.iter().map(|b| b.0).collect();
+        assert_eq!(ids, crate::lzcfg::TITULO_TARGETS);
+        // A caixa da action bar é a do texto de exemplo, centrada, na linha `h - 72`.
+        let w = (ui.string_width(crate::lzcfg::TITULO_EXEMPLOS[2]) / 2 * 2) as f32;
+        let b = hud.lz_bounds[2].1;
+        assert_eq!((b[1], b[2], b[3]), (128.0, w, 8.0));
+        assert!((b[0] + b[2] / 2.0 - 100.0).abs() <= 1.0);
+        // A origem que o editor desconta é a da caixa sem deslocamento: deslocamento gravado 0.
+        let o = crate::lzcfg::Titulos::origem(2, 200, 200, b[2]);
+        assert_eq!((b[0] as i32 - o.0, b[1] as i32 - o.1), (0, 0));
+    }
+
+    #[test]
+    fn fundo_e_sombra_do_mod_titulos() {
+        let mut hud = Hud::default();
+        let mut ui = UiBatch::new(Font::fixed_width(6));
+        let mut t = crate::lzcfg::Titulos::default();
+        t.sombra[2] = true;
+        t.fundo[2] = true;
+        hud.lz_titulos = Some(t);
+        hud.action_bar = Some(("ab".into(), hud.ticks));
+        hud.draw_action_bar(&mut ui, 100.0, 200.0, 0.0);
+        // Fundo (preto translúcido), sombra (cinza escuro) e o branco.
+        assert!(ui.vertices.iter().any(|v| v.color[..3] == [0, 0, 0] && v.color[3] > 0 && v.color[3] < 255));
+        assert!(ui.vertices.iter().any(|v| v.color[..3] != [255, 255, 255] && v.color[..3] != [0, 0, 0]));
+        assert!(ui.vertices.iter().any(|v| v.color[..3] == [255, 255, 255]));
+    }
 
     #[test]
     fn barra_de_acao_centrada_com_metade_inteira_e_sem_sombra() {
