@@ -41,3 +41,8 @@ foldhash = "0.1"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# winit 0.30.13 com o mouse do Android (eventos de mouse e captura do ponteiro): `patches/winit`, ver
+# `patches/winit/src/platform_impl/android/mod.rs` (`mine_rs_mouse`). O resto é o original.
+[patch.crates-io]
+winit = { path = "patches/winit" }

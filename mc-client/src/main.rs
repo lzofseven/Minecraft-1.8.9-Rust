@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod alloc_count;
 mod achievement_toast;
+#[cfg(target_os = "android")]
+mod android_fps;
 mod atmosphere;
 mod aura;
 mod buraco_negro;
@@ -16,8 +18,9 @@ mod caixa_preta;
 mod captura;
 mod ping_tab;
 mod cama;
-// Rastro de crash por sinal POSIX (SIGSEGV/SIGBUS): só no Linux e afins; no Windows o pânico já sai no log.
-#[cfg(unix)]
+// Rastro de crash por sinal POSIX (SIGSEGV/SIGBUS): só no Linux e afins; no Windows o pânico já sai no log. O Android
+// fica de fora: a libc dele (bionic) não tem o `backtrace` da glibc e o sistema já grava o tombstone.
+#[cfg(all(unix, not(target_os = "android")))]
 mod rastro_falha;
 mod camera;
 mod banner;
@@ -25,6 +28,7 @@ mod chat;
 mod chat_gui;
 mod chat_persist;
 mod desktop;
+mod dns;
 mod gen_chat_tables;
 mod snbt;
 mod culling;
@@ -123,6 +127,7 @@ mod tab_list;
 mod test_world;
 mod tile_entities;
 mod waypoints;
+mod touch;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -238,7 +243,7 @@ pub(crate) fn android_app() -> Option<winit::platform::android::activity::Androi
 
 pub(crate) fn main() {
     winapp::init();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     rastro_falha::instalar();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let positional: Vec<&str> = {
