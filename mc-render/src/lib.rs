@@ -27,5 +27,5 @@ pub use assets::{block_tile, build_atlas, tile_size_for, AtlasImage, MAX_TILE};
 pub use resources::Jar;
 pub use sections::SectionSet;
 pub use particle_pass::{ParticleBatch, ParticleDraw, ParticleInstance};
-pub use renderer::{aabb_visible, Camera, DrawItem, FarFrame, Frame, GuiModels, HandPass, LuzPontual, Renderer, Sky, Tex, DITHER};
+pub use renderer::{aabb_visible, Camera, DrawItem, FarFrame, Frame, GuiModels, HandPass, InfoTela, LuzPontual, Renderer, Sky, Tex, DITHER};
 pub use skygeo::{weather_draws, CloudFrame, SkyDraw, SkyFrame, SkyTex, SkyVertex, WeatherFrame, WeatherWorld};
