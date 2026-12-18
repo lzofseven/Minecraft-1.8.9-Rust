@@ -420,6 +420,8 @@ struct Game {
     fps_timer: Instant,
     /// Linha da tela no F3 (Android): taxa, imagens entregues por segundo e espera, lidas uma vez por segundo.
     linha_tela: String,
+    /// Android: as linhas de diagnóstico do F3 e quando foram lidas (`android_info`, a cada 2 s com o F3 aberto).
+    linhas_android: (Vec<String>, Option<Instant>),
     /// `RenderChunk.renderChunksUpdated`: malhas enviadas neste segundo e no anterior (F3).
     chunk_updates: u32,
     chunk_updates_shown: u32,
@@ -699,6 +701,7 @@ pub fn run(opts: Options) -> Result<(), BoxErr> {
         fps_frames: 0,
         fps_timer: Instant::now(),
         linha_tela: String::new(),
+        linhas_android: (Vec::new(), None),
         chunk_updates: 0,
         chunk_updates_shown: 0,
         mesh_in_flight: 0,
@@ -3433,6 +3436,11 @@ impl Game {
                     );
                 }
             }
+            #[cfg(target_os = "android")]
+            if self.hud.show_debug && self.linhas_android.1.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                let janela = self.renderer.as_ref().map_or((0, 0), |r| r.size());
+                self.linhas_android = (crate::android_info::pedir(janela), Some(Instant::now()));
+            }
             self.fps_frames = 0;
             self.chunk_updates_shown = self.chunk_updates;
             self.chunk_updates = 0;
@@ -4942,6 +4950,16 @@ impl Game {
             reduced: p.reduced_debug || s.reduced_debug_info,
             display: self.window.as_ref().map_or((0, 0), |w| (w.inner_size().width, w.inner_size().height)),
             gl,
+            extra: if cfg!(target_os = "android") {
+                let mut l = self.linhas_android.0.clone();
+                if let Some(r) = &self.renderer {
+                    // Sem antialiasing: as bordas dos blocos ficam serrilhadas como no 1.8.9 sem OptiFine.
+                    l.push(format!("Render: sem antialiasing, mipmap {}, GUI {}x, {:?}", s.mipmap_levels, self.gui_scale(), r.formato()));
+                }
+                l
+            } else {
+                Vec::new()
+            },
         }
     }
 

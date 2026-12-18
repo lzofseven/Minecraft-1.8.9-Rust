@@ -1711,6 +1711,11 @@ impl Renderer {
     }
 
     /// Modo de apresentação em uso (o F3 mostra: no Android diz se o VSync OFF virou `Mailbox` ou caiu no `Fifo`).
+    /// Formato da superfície (F3).
+    pub fn formato(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
+
     pub fn present_mode(&self) -> wgpu::PresentMode {
         self.config.present_mode
     }

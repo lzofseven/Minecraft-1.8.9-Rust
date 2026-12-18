@@ -5,6 +5,8 @@ mod alloc_count;
 mod achievement_toast;
 #[cfg(target_os = "android")]
 mod android_fps;
+#[cfg(target_os = "android")]
+mod android_info;
 mod atmosphere;
 mod aura;
 mod buraco_negro;

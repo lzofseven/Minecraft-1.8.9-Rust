@@ -47,6 +47,8 @@ pub struct DebugInfo {
     /// Como `GL_VENDOR`, `GL_RENDERER` e `GL_VERSION`.
     /// Fabricante, GPU, backend/driver/modo de apresentação e (Android) a linha da tela.
     pub gl: [String; 4],
+    /// Android: aparelho, painel, calor, energia e CPU (`android_info`), e como o jogo desenha.
+    pub extra: Vec<String>,
 }
 
 /// `MathHelper.wrapAngleTo180_float`.
@@ -297,6 +299,7 @@ pub fn right(d: &DebugInfo) -> Vec<String> {
     if !d.gl[3].is_empty() {
         l.push(d.gl[3].clone());
     }
+    l.extend(d.extra.iter().cloned());
     if d.reduced {
         return l;
     }
