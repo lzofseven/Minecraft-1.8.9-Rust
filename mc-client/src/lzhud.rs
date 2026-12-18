@@ -67,6 +67,11 @@ fn map_char(c: char) -> char {
 
 /// Uma fonte de `assets/lzclient/fonts` do jar do LzTweaks em `<.minecraft>/mods/1.8.9`.
 pub fn font_file(name: &str) -> Option<Vec<u8>> {
+    font_do_jar(name).or_else(|| font_embutida(name).map(<[u8]>::to_vec))
+}
+
+/// A fonte de dentro do jar do LzTweaks instalado (o mesmo arquivo que o mod Java usa).
+fn font_do_jar(name: &str) -> Option<Vec<u8>> {
     // MINE_RS_LZ_JAR: o jar do lztweaks num lugar fixo (prints na VPS, que não tem a instância do Java).
     let jar = match std::env::var_os("MINE_RS_LZ_JAR") {
         Some(p) => std::path::PathBuf::from(p),
@@ -79,6 +84,16 @@ pub fn font_file(name: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut zip.by_name(&format!("assets/lzclient/fonts/{name}")).ok()?, &mut bytes).ok()?;
     Some(bytes)
+}
+
+/// Sem o jar (Android, ou PC sem o LzTweaks instalado) a HUD, o menu de mods e o overlay do Mush ficavam sem fonte e
+/// não apareciam. As duas Inter que eles usam vão no binário (SIL OFL 1.1, `assets/fontes/Inter-LICENSE.txt`).
+fn font_embutida(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "Inter-SemiBold.ttf" => Some(include_bytes!("../assets/fontes/Inter-SemiBold.ttf")),
+        "Inter-Regular.ttf" => Some(include_bytes!("../assets/fontes/Inter-Regular.ttf")),
+        _ => None,
+    }
 }
 
 impl LzFont {
