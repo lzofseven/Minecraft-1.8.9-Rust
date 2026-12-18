@@ -13,6 +13,8 @@ pub enum Kind {
     Header,
     Buttons,
     Info,
+    /// Grade de pixels para desenhar (mira desenhada, [`crate::lzhud::Desenho`]), guardada como texto.
+    Grade,
 }
 
 /// Opções de vídeo do Minecraft que a tela de Desempenho mexe (`GameSettings.Options`).
@@ -211,6 +213,11 @@ impl B {
     fn color(mut self, key: &str, t: &str, def: &str) -> Self {
         let s = self.src(key, 'S');
         self.v.push(Opt::new(Kind::Color, t, s, def.to_string()));
+        self
+    }
+    fn grade(mut self, key: &str, t: &str, def: &str) -> Self {
+        let s = self.src(key, 'S');
+        self.v.push(Opt::new(Kind::Grade, t, s, def.to_string()));
         self
     }
     fn text(mut self, key: &str, t: &str, def: &str) -> Self {
@@ -461,7 +468,10 @@ pub fn module_options(id: &str) -> Vec<Opt> {
             .legacy("pocoes", "ladoDireito", "Ancorar à direita", 'B', "false", 0.0, 1.0, 1.0),
         "crosshair" => b
             .header("Formato")
-            .choice("style", "Estilo", 0, &["Cruz", "Cruz + ponto", "Ponto", "Círculo", "T"])
+            .choice("style", "Estilo", 0, &["Cruz", "Cruz + ponto", "Ponto", "Círculo", "T", "Desenho"])
+            .grade("desenho", "Desenho", &crate::lzhud::Desenho::modelo(1).texto())
+            .help("Estilo Desenho: toque ou arraste para pintar; começar num pixel aceso apaga")
+            .range("pixel", "Tamanho do pixel (desenho)", 1.0, 1.0, 4.0, 1.0)
             .range("length", "Comprimento", 4.0, 1.0, 14.0, 1.0)
             .range("gap", "Espaçamento", 2.0, 0.0, 8.0, 1.0)
             .range("thickness", "Espessura", 1.0, 1.0, 4.0, 1.0)

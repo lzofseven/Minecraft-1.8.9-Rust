@@ -1085,11 +1085,124 @@ pub fn draw_icons(ui: &mut UiBatch, font: Option<&LzFont>, st: &HudStyle, horizo
     Some([bx, by, (d.0 * st.scale).ceil(), (d.1 * st.scale).ceil()])
 }
 
+/// Mira desenhada à mão (estilo "Desenho" do `mod_crosshair`, como o editor de mira do Lunar): grade de
+/// [`Desenho::LADO`]² pixels, o do meio no centro da tela. No cfg é uma linha por fileira em 4 dígitos hex (bit `i` =
+/// coluna `i`), 60 caracteres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desenho(pub [u16; Desenho::LADO]);
+
+impl Desenho {
+    pub const LADO: usize = 15;
+    const MEIO: i32 = 7;
+    /// Os modelos do editor: nome e desenho.
+    pub const MODELOS: [&'static str; 5] = ["Limpar", "Cruz", "Círculo", "X", "Ponto"];
+
+    pub fn get(&self, x: usize, y: usize) -> bool {
+        x < Self::LADO && y < Self::LADO && self.0[y] >> x & 1 == 1
+    }
+    pub fn set(&mut self, x: usize, y: usize, on: bool) {
+        if x < Self::LADO && y < Self::LADO {
+            if on {
+                self.0[y] |= 1 << x;
+            } else {
+                self.0[y] &= !(1 << x);
+            }
+        }
+    }
+    pub fn vazio(&self) -> bool {
+        self.0.iter().all(|&r| r == 0)
+    }
+
+    /// Lê do cfg; texto estragado ou curto vira a cruz padrão (a mira nunca some por um cfg ruim).
+    pub fn parse(s: &str) -> Self {
+        let s = s.trim();
+        let mut d = Self([0; Self::LADO]);
+        if s.len() != Self::LADO * 4 || !s.is_ascii() {
+            return Self::modelo(1);
+        }
+        for (y, r) in d.0.iter_mut().enumerate() {
+            match u16::from_str_radix(&s[y * 4..y * 4 + 4], 16) {
+                Ok(v) => *r = v & 0x7FFF,
+                Err(_) => return Self::modelo(1),
+            }
+        }
+        d
+    }
+
+    pub fn texto(&self) -> String {
+        self.0.iter().map(|r| format!("{r:04X}")).collect()
+    }
+
+    /// Os modelos de [`Self::MODELOS`] (fora da faixa: vazio).
+    pub fn modelo(i: usize) -> Self {
+        let mut d = Self([0; Self::LADO]);
+        let m = Self::MEIO;
+        let mut p = |x: i32, y: i32| d.set((m + x) as usize, (m + y) as usize, true);
+        match i {
+            1 => {
+                for k in 2..=5 {
+                    p(k, 0);
+                    p(-k, 0);
+                    p(0, k);
+                    p(0, -k);
+                }
+            }
+            2 => {
+                // Anel de raio 5 (os pixels a ~meio pixel do raio).
+                for y in -6..=6i32 {
+                    for x in -6..=6i32 {
+                        let r = ((x * x + y * y) as f32).sqrt();
+                        if (r - 5.0).abs() < 0.5 {
+                            p(x, y);
+                        }
+                    }
+                }
+                p(0, 0);
+            }
+            3 => {
+                for k in 2..=5 {
+                    p(k, k);
+                    p(-k, k);
+                    p(k, -k);
+                    p(-k, -k);
+                }
+            }
+            4 => {
+                // Ponto redondo: 3x3 sem os cantos.
+                for (x, y) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    p(x, y);
+                }
+            }
+            _ => {}
+        }
+        d
+    }
+
+    /// Desenha com o pixel `px` (unidades da tela) e o meio da grade em `(cx, cy)`; `contorno` vai 1 unidade em volta.
+    pub fn draw(&self, ui: &mut UiBatch, cx: f32, cy: f32, px: f32, cor: u32, contorno: Option<u32>) {
+        let x0 = cx - px * (Self::MEIO as f32 + 0.5);
+        let y0 = cy - px * (Self::MEIO as f32 + 0.5);
+        for pass in if contorno.is_some() { 0 } else { 1 }..2 {
+            let (col, o) = if pass == 0 { (contorno.unwrap_or(0), 1.0) } else { (cor, 0.0) };
+            for y in 0..Self::LADO {
+                for x in 0..Self::LADO {
+                    if self.get(x, y) {
+                        ui.rect(x0 + x as f32 * px - o, y0 + y as f32 * px - o, px + o * 2.0, px + o * 2.0, col);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `mod_crosshair` (`ClientHud.crosshair`): a mira desenhada no lugar da vanilla.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crosshair {
-    /// 0 cruz, 1 cruz + ponto, 2 ponto, 3 círculo, 4 T.
+    /// 0 cruz, 1 cruz + ponto, 2 ponto, 3 círculo, 4 T, 5 desenho ([`Desenho`]).
     pub style: i32,
+    pub desenho: Desenho,
+    /// Tamanho do pixel do desenho, em pixels da GUI.
+    pub pixel: i32,
     pub length: i32,
     pub gap: i32,
     pub thickness: i32,
@@ -1107,6 +1220,8 @@ impl Crosshair {
         let m = "mod_crosshair";
         Self {
             style: c.int(m, "style", 0),
+            desenho: Desenho::parse(c.raw(m, "desenho").unwrap_or("")),
+            pixel: (c.float(m, "pixel", 1.0) as i32).clamp(1, 4),
             length: c.float(m, "length", 4.0) as i32,
             gap: c.float(m, "gap", 2.0) as i32,
             thickness: c.float(m, "thickness", 1.0) as i32,
@@ -1132,6 +1247,13 @@ impl Crosshair {
         let (len, gap, th) = (self.length as f32, self.gap as f32, self.thickness as f32);
         let style = self.style;
         let c = if self.dynamic && on_player { self.target_color } else { self.color };
+        if style == 5 {
+            // O pixel do meio fica no pixel do centro da tela, como a mira vanilla (15 px a partir de w/2 - 7).
+            let px = self.pixel as f32;
+            let (cx, cy) = ((sw / 2.0).floor() + px / 2.0, (sh / 2.0).floor() + px / 2.0);
+            self.desenho.draw(ui, cx, cy, px, c, self.outline.then_some(self.outline_color));
+            return;
+        }
         for pass in if self.outline { 0 } else { 1 }..2 {
             let col = if pass == 0 { self.outline_color } else { c };
             let o = if pass == 0 { 1.0 } else { 0.0 };
@@ -1355,6 +1477,37 @@ mod tests {
         assert!((m.rect[2] - m.uv[2] / 2.0).abs() < 1e-4);
         // Mesma chave, nada a refazer.
         assert!(f.build(2, 1, 0).is_none());
+    }
+
+    #[test]
+    fn mira_desenhada_ida_e_volta_e_cfg_ruim() {
+        let cruz = Desenho::modelo(1);
+        assert!(cruz.get(9, 7) && cruz.get(7, 12) && !cruz.get(7, 7) && !cruz.get(8, 7));
+        assert_eq!(Desenho::parse(&cruz.texto()), cruz);
+        assert_eq!(cruz.texto().len(), 60);
+        let mut d = Desenho::modelo(0);
+        assert!(d.vazio());
+        d.set(0, 0, true);
+        d.set(14, 14, true);
+        d.set(15, 3, true); // fora da grade: nada
+        assert_eq!(Desenho::parse(&d.texto()), d);
+        assert!(d.get(14, 14) && !d.get(15, 3) && !d.get(3, 15));
+        d.set(0, 0, false);
+        assert!(!d.get(0, 0));
+        // Texto estragado, curto ou com acento: a cruz padrão (a mira nunca some).
+        for ruim in ["", "xyz", "ZZZZ00000000000000000000000000000000000000000000000000000000", "çççç"] {
+            assert_eq!(Desenho::parse(ruim), cruz);
+        }
+        // O bit 15 de cada fileira não existe na grade.
+        assert_eq!(Desenho::parse(&"FFFF".repeat(15)).0, [0x7FFF; 15]);
+        for i in 0..Desenho::MODELOS.len() {
+            assert_eq!(Desenho::parse(&Desenho::modelo(i).texto()), Desenho::modelo(i));
+        }
+        assert!(Desenho::modelo(2).get(12, 7) && Desenho::modelo(2).get(7, 7));
+        assert!(Desenho::modelo(3).get(9, 9) && Desenho::modelo(4).get(7, 7) && !Desenho::modelo(4).get(8, 8));
+        let c = LzConfig::parse(&format!("mod_crosshair {{\n B:enabled=true\n I:style=5\n S:desenho={}\n D:pixel=9.0\n}}\n", Desenho::modelo(3).texto()));
+        let m = LzHuds::from(&c).crosshair.unwrap();
+        assert_eq!((m.style, m.desenho, m.pixel), (5, Desenho::modelo(3), 4));
     }
 
     #[test]

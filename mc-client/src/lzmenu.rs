@@ -5,6 +5,7 @@
 //! áreas clicáveis no próprio desenho (o clique usa as mesmas caixas). Com o menu parado nada aloca por quadro.
 
 use crate::lzcfg::LzConfig;
+use crate::lzhud::Desenho;
 use crate::lzopts::{self, Buttons, GameOpt, Info, Kind, Opt, Src};
 use crate::mush::MushFonts;
 use crate::vidro::{fmt, hit, key, Anim, Btn, Icon, Kit};
@@ -340,6 +341,11 @@ const CHOICE_MAX: f32 = 380.0;
 /// Seletor de cor.
 const PICK_W: f32 = 222.0;
 const PICK_H: f32 = 178.0;
+/// Grade da mira desenhada: lado de cada pixel, altura da linha e da prévia.
+const CELL: f32 = 11.0;
+const GRADE_W: f32 = CELL * Desenho::LADO as f32;
+const GRADE_ROW: f32 = GRADE_W + 20.0;
+const PREVIA: f32 = 52.0;
 
 /// Abas compactas das escolhas, encostadas em `right`: a caixa de cada uma (largura pelo texto, ou iguais quando não
 /// cabem em [`CHOICE_MAX`]). Devolve quantas.
@@ -383,6 +389,8 @@ struct OptionList {
     h: f32,
     scroll: f32,
     dragging: Option<usize>,
+    /// Pintando a grade arrastando: (opção, pinta ou apaga).
+    grade_drag: Option<(usize, bool)>,
     editing: Option<usize>,
     capturing: Option<usize>,
     picking: Option<usize>,
@@ -415,6 +423,7 @@ impl OptionList {
             h,
             scroll: 0.0,
             dragging: None,
+            grade_drag: None,
             editing: None,
             capturing: None,
             picking: None,
@@ -433,7 +442,39 @@ impl OptionList {
         }
     }
     fn row_h(o: &Opt) -> f32 {
-        if o.kind == Kind::Header { HEAD } else { ROW }
+        match o.kind {
+            Kind::Header => HEAD,
+            Kind::Grade => GRADE_ROW,
+            _ => ROW,
+        }
+    }
+    /// Topo da linha `i` com a rolagem mostrada.
+    fn row_y(&self, i: usize, shown: f32) -> f32 {
+        self.y - shown + self.opts[..i].iter().map(|o| Self::row_h(o) + RGAP).sum::<f32>()
+    }
+    /// Canto da grade da linha que começa em `yy`.
+    fn grade_xy(&self, yy: f32) -> (f32, f32) {
+        (self.right() - GRADE_W, yy + (GRADE_ROW - GRADE_W) / 2.0)
+    }
+    /// Pixel da grade sob `(mx, my)`.
+    fn grade_cell(&self, yy: f32, mx: f32, my: f32) -> Option<(usize, usize)> {
+        let (gx, gy) = self.grade_xy(yy);
+        let (cx, cy) = (((mx - gx) / CELL).floor(), ((my - gy) / CELL).floor());
+        let n = Desenho::LADO as f32;
+        (cx >= 0.0 && cy >= 0.0 && cx < n && cy < n).then_some((cx as usize, cy as usize))
+    }
+    /// Botões dos modelos, embaixo do título: (x, largura) de cada um.
+    fn grade_botoes(&self, f: &MushFonts, out: &mut [(f32, f32); Desenho::MODELOS.len()]) {
+        let mut bx = self.x + ROW_PAD;
+        for (j, nome) in Desenho::MODELOS.iter().enumerate() {
+            // A mesma conta de `Kit::button_w`.
+            let bw = f.bold.width(nome) + t::SPACE_4 * 2.0;
+            out[j] = (bx, bw);
+            bx += bw + t::SPACE_2;
+        }
+    }
+    fn grade_botoes_y(yy: f32) -> f32 {
+        yy + 52.0
     }
     fn content_h(&self) -> f32 {
         self.opts.iter().map(|o| Self::row_h(o) + RGAP).sum()
@@ -484,6 +525,25 @@ impl OptionList {
                 out = set_value(o, v, cfg, true);
             }
         }
+        if let Some((i, pinta)) = self.grade_drag {
+            let yy = self.row_y(i, anim.get(key("scroll", 0)).unwrap_or(self.scroll));
+            if host.mouse_down {
+                if let Some((cx, cy)) = self.grade_cell(yy, mx, my) {
+                    let mut d = Desenho::parse(text_of(&self.opts[i], cfg));
+                    if d.get(cx, cy) != pinta {
+                        d.set(cx, cy, pinta);
+                        if let Src::Cfg { cat, key, .. } = &self.opts[i].src {
+                            cfg.set(cat, key, &d.texto());
+                            out = Out::Config;
+                        }
+                    }
+                }
+            } else {
+                self.grade_drag = None;
+                let s = text_of(&self.opts[i], cfg).to_string();
+                out = set_text(&self.opts[i], &s, cfg);
+            }
+        }
         let max = self.max_scroll();
         self.scroll = self.scroll.clamp(0.0, max);
         let shown = anim.ease(key("scroll", 0), self.scroll, t::MOTION_OPEN);
@@ -518,6 +578,10 @@ impl OptionList {
             return;
         }
         let (x, w) = (self.x, self.w);
+        if o.kind == Kind::Grade {
+            self.row_grade(ui, k, anim, cfg, i, yy, mx, my, inside);
+            return;
+        }
         let hov = anim.hover(key("row", i), inside && hit(mx, my, x, yy, w, ROW));
         k.card(ui, x, yy, w, ROW, hov);
         let (rr, cy) = (self.right(), yy + ROW / 2.0);
@@ -669,8 +733,84 @@ impl OptionList {
                 };
                 k.body_right(ui, v, rr, k.mid(yy, ROW, &f.font), w * 0.55, t::TEXT_2);
             }
-            Kind::Header => {}
+            Kind::Header | Kind::Grade => {}
         }
+    }
+
+    /// A linha da mira desenhada: título, modelos e prévia à esquerda, a grade à direita.
+    #[allow(clippy::too_many_arguments)]
+    fn row_grade(&self, ui: &mut UiBatch, k: &Kit, anim: &mut Anim, cfg: &LzConfig, i: usize, yy: f32, mx: f32, my: f32, inside: bool) {
+        let o = &self.opts[i];
+        let f = k.f;
+        let (x, w) = (self.x, self.w);
+        let hov = anim.hover(key("row", i), inside && hit(mx, my, x, yy, w, GRADE_ROW));
+        k.card(ui, x, yy, w, GRADE_ROW, hov);
+        let (gx, gy) = self.grade_xy(yy);
+        let text_max = gx - t::SPACE_4 - (x + ROW_PAD);
+        k.label(ui, &o.title, x + ROW_PAD, yy + 10.0, text_max, t::TEXT);
+        if !o.help.is_empty() {
+            k.caption(ui, &o.help, x + ROW_PAD, yy + 28.0, text_max, t::TEXT_2);
+        }
+        let mut bt = [(0.0, 0.0); Desenho::MODELOS.len()];
+        self.grade_botoes(f, &mut bt);
+        let by = Self::grade_botoes_y(yy);
+        for (j, &(bx, bw)) in bt.iter().enumerate() {
+            let h = anim.hover(key("gb", i * MAX_CHOICES + j), inside && hit(mx, my, bx, by, bw, CTRL_H));
+            k.button(ui, Desenho::MODELOS[j], bx, by, bw, CTRL_H, h, Btn::Secondary);
+        }
+        let d = Desenho::parse(text_of(o, cfg));
+        let cor = parse_color(cfg.raw("mod_crosshair", "cor").unwrap_or(""), 0xFFFF_FFFF);
+        // Prévia no tamanho de verdade (pixel 2 da GUI) sobre um quadrado escuro, como no meio da tela.
+        let (px, py) = (x + ROW_PAD, by + CTRL_H + t::SPACE_3);
+        k.round(ui, px, py, PREVIA, PREVIA, 6.0, k.c(0xFF3A_5A7A));
+        let contorno = (cfg.raw("mod_crosshair", "outline") == Some("true")).then(|| parse_color(cfg.raw("mod_crosshair", "outlineColor").unwrap_or(""), 0xB400_0000));
+        d.draw(ui, px + PREVIA / 2.0, py + PREVIA / 2.0, 2.0, k.c(cor), contorno.map(|c| k.c(c)));
+        k.caption(ui, "Prévia", px + PREVIA + t::SPACE_3, py + PREVIA / 2.0 - 5.0, text_max - PREVIA, t::TEXT_2);
+        // A grade: fundo, pixels acesos, linhas finas e o meio marcado.
+        k.round(ui, gx - 2.0, gy - 2.0, GRADE_W + 4.0, GRADE_W + 4.0, 4.0, k.c(0xFF10_1218));
+        let n = Desenho::LADO;
+        let sob = if inside { self.grade_cell(yy, mx, my) } else { None };
+        for cy in 0..n {
+            for cx in 0..n {
+                let (rx, ry) = (gx + cx as f32 * CELL, gy + cy as f32 * CELL);
+                let meio = cx == n / 2 && cy == n / 2;
+                let base = if d.get(cx, cy) {
+                    cor | 0xFF00_0000
+                } else if meio {
+                    0xFF2C_3040
+                } else if (cx + cy) % 2 == 0 {
+                    0xFF1C_1F28
+                } else {
+                    0xFF22_2632
+                };
+                let col = if sob == Some((cx, cy)) { mix(base, t::ACCENT, 0.45) } else { base };
+                ui.rect(rx + 0.5, ry + 0.5, CELL - 1.0, CELL - 1.0, k.c(col));
+            }
+        }
+        if d.vazio() {
+            k.caption(ui, "Vazia: a mira não aparece", x + ROW_PAD, py + PREVIA + t::SPACE_2, text_max, t::DANGER);
+        }
+    }
+
+    /// Clique na linha da grade: um modelo, ou o começo da pintura (começar num pixel aceso apaga; arrastar continua).
+    fn click_grade(&mut self, f: &MushFonts, cfg: &mut LzConfig, i: usize, yy: f32, mx: f32, my: f32) -> Out {
+        let mut bt = [(0.0, 0.0); Desenho::MODELOS.len()];
+        self.grade_botoes(f, &mut bt);
+        let by = Self::grade_botoes_y(yy);
+        if let Some(j) = bt.iter().position(|&(bx, bw)| hit(mx, my, bx, by, bw, CTRL_H)) {
+            return set_text(&self.opts[i], &Desenho::modelo(j).texto(), cfg);
+        }
+        let Some((cx, cy)) = self.grade_cell(yy, mx, my) else { return Out::None };
+        let mut d = Desenho::parse(text_of(&self.opts[i], cfg));
+        let pinta = !d.get(cx, cy);
+        d.set(cx, cy, pinta);
+        self.grade_drag = Some((i, pinta));
+        // Grava no arquivo ao soltar (em `paint`); aqui só em memória, para o HUD mudar na hora.
+        if let Src::Cfg { cat, key, .. } = &self.opts[i].src {
+            cfg.set(cat, key, &d.texto());
+            return Out::Config;
+        }
+        Out::None
     }
 
     fn open_picker(&mut self, i: usize, row_y: f32, cfg: &LzConfig) {
@@ -842,6 +982,9 @@ impl OptionList {
             if self.opts[i].kind != Kind::Header && hit(mx, my, self.x, yy, self.w, rh) {
                 let cy = yy + ROW / 2.0;
                 let o = &self.opts[i];
+                if o.kind == Kind::Grade {
+                    return Some(self.click_grade(f, cfg, i, yy, mx, my));
+                }
                 return Some(match o.kind {
                     Kind::Bool => {
                         let v = if value(o, cfg, host) >= 0.5 { 0.0 } else { 1.0 };
