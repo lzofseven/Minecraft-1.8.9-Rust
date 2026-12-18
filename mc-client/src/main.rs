@@ -7,6 +7,8 @@ mod achievement_toast;
 mod android_fps;
 #[cfg(target_os = "android")]
 mod android_info;
+#[cfg(target_os = "android")]
+mod android_sistema;
 mod atmosphere;
 mod aura;
 mod buraco_negro;

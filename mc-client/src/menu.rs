@@ -2078,6 +2078,13 @@ fn open_cape_editor(s: &crate::auth::Session) {
 
 /// `GuiScreenResourcePacks` botão 2: abre a pasta de pacotes no gerenciador de arquivos.
 fn open_folder(dir: &Path) {
+    #[cfg(target_os = "android")]
+    {
+        if !crate::android_sistema::abrir_pasta(dir) {
+            eprintln!("pacotes: nenhum app abriu {}", dir.display());
+        }
+        return;
+    }
     let _ = std::fs::create_dir_all(dir);
     let opener = if cfg!(windows) {
         "explorer"

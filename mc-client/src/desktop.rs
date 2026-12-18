@@ -23,6 +23,9 @@ pub fn set(text: &str) -> bool {
 
 /// `openWebLink`: abre a URL no navegador padrão (`xdg-open`; no Windows, `ShellExecute`).
 pub fn open_url(url: &str) -> bool {
+    #[cfg(target_os = "android")]
+    return crate::android_sistema::abrir_link(url);
+    #[cfg(not(target_os = "android"))]
     open_cmd(url)
 }
 
