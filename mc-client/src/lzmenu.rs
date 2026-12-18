@@ -86,6 +86,7 @@ pub const MODULES: &[Module] = &[
     m("overlays", "Overlays", "Abóbora, fogo e água na tela", "Visual", (400, 0), ("mod_overlays", "enabled", false), true, false),
     m("vanillahud", "HUD do Minecraft", "Mova, redimensione ou esconda a HUD original", "Visual", (340, 0), ("mod_vanillahud", "enabled", true), true, false),
     m("zoom", "Zoom", "Aproximação suave", "Visual", (381, 0), ("zoom", "ativo", true), true, false),
+    m("perspective", "Perspective", "Gira a câmera em volta sem virar o personagem", "Visual", (368, 0), ("mod_perspective", "enabled", true), true, false),
     m("perspectivefov", "Perspective FOV", "Scroll ajusta o FOV; C usa zoom separado", "Visual", (368, 0), ("mod_perspectivefov", "enabled", true), true, false),
     m("chat", "Chat", "Animação, cores e mensagens", "Visual", (386, 0), ("chat", "ativo", true), true, false),
     m("time", "Horário fixo", "Muda a hora do dia só para você", "Mundo", (347, 0), ("mod_time", "enabled", false), true, false),

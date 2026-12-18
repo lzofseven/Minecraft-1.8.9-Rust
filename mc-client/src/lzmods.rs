@@ -124,6 +124,8 @@ pub struct LzMods {
     pub zoom: Option<Zoom>,
     /// Perspective Mod: tecla (0 = mod ausente), yaw/pitch da câmera solta e a visão de antes.
     pub perspective_key: i32,
+    /// Perspective Mod no modo segurar: soltar a tecla volta a câmera (`mod_perspective`/`segurar`).
+    pub perspective_hold: bool,
     pub perspective: Option<(f32, f32)>,
     pub prev_view: u8,
     /// `mod_perspectivefov`: graus por passo da roda, suave, e (alvo, atual) enquanto ativo.
@@ -289,7 +291,16 @@ impl LzMods {
             let key = extra_key(s, "key.lztweaks.zoom").unwrap_or(46);
             m.zoom = Some(Zoom::from(c, key));
         }
-        m.perspective_key = extra_key(s, "Toggle Perspective").unwrap_or(0);
+        // A tecla é a do Perspective Mod do Java (`key_Toggle Perspective`): sem o lztweaks.cfg só ela (Java puro). Com o
+        // cfg (o APK grava o padrão na primeira abertura) vale o módulo `perspective` do menu, com F quando o options.txt
+        // não tem a tecla; desligado no menu, a tecla não faz nada.
+        let tecla = extra_key(s, "Toggle Perspective");
+        if !c.present() {
+            m.perspective_key = tecla.unwrap_or(0);
+        } else if c.bool("mod_perspective", "enabled", true) {
+            m.perspective_key = tecla.unwrap_or_else(|| crate::lzopts::default_key("Toggle Perspective"));
+            m.perspective_hold = c.bool("mod_perspective", "segurar", false);
+        }
         if on("mod_perspectivefov") {
             m.persp_fov = Some((c.float("mod_perspectivefov", "step", 5.0), c.bool("mod_perspectivefov", "smooth", true)));
         }
@@ -484,6 +495,24 @@ mod tests {
         assert_eq!(mixed, Animacoes { equip_1_7: false, agachar_1_7: true, balanco_agachado: false });
         // Sem lztweaks.cfg nenhum mod vale: Java puro.
         assert_eq!(LzMods::from(&LzConfig::parse(""), &s).anim, Animacoes::default());
+    }
+
+    #[test]
+    fn perspective_no_menu_com_f_por_padrao() {
+        let nada = settings(&[]);
+        let java = settings(&[("key_Toggle Perspective", "19")]);
+        let cfg = |t: &str| LzConfig::parse(t);
+        // Java puro: só a tecla do mod Java.
+        assert_eq!(LzMods::from(&cfg(""), &nada).perspective_key, 0);
+        assert_eq!(LzMods::from(&cfg(""), &java).perspective_key, 19);
+        // Com o lztweaks.cfg (APK): ligado por padrão, F sem a tecla no options.txt, a do Java quando existe.
+        let m = LzMods::from(&cfg("mod_fps {\n B:enabled=true\n}\n"), &nada);
+        assert_eq!((m.perspective_key, m.perspective_hold), (33, false));
+        assert_eq!(LzMods::from(&cfg("mod_fps {\n B:enabled=true\n}\n"), &java).perspective_key, 19);
+        let m = LzMods::from(&cfg("mod_perspective {\n B:enabled=true\n B:segurar=true\n}\n"), &nada);
+        assert_eq!((m.perspective_key, m.perspective_hold), (33, true));
+        // Desligado no menu: nem a tecla do Java vale.
+        assert_eq!(LzMods::from(&cfg("mod_perspective {\n B:enabled=false\n}\n"), &java).perspective_key, 0);
     }
 
     #[test]

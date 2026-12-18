@@ -7364,6 +7364,10 @@ impl Game {
                 }
                 self.keys.remove(&code);
                 let c = crate::settings::lwjgl_code(code);
+                // Perspective no modo segurar: soltar a tecla volta a visão de antes.
+                if self.lz.perspective_hold && c == self.lz.perspective_key && self.lz.perspective.take().is_some() {
+                    self.camera.third_person = self.lz.prev_view;
+                }
                 self.controle.teclas.evento(c, false);
                 self.diag_tecla(c, false);
             }

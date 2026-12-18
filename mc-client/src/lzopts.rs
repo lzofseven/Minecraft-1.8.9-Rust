@@ -359,6 +359,8 @@ pub fn default_key(desc: &str) -> i32 {
         "key.lztweaks.itemlock" => 38,
         "key.lztweaks.waypointAdd" => 48,
         "key.lztweaks.waypointNext" => 36,
+        // Perspective Mod 3.0: o mesmo nome de keybind do mod Java (o options.txt dele vale aqui), F por padrão.
+        "Toggle Perspective" => 33,
         _ => 0,
     }
 }
@@ -660,6 +662,10 @@ pub fn module_options(id: &str) -> Vec<Opt> {
             .legacy("zoom", "rodaAjusta", "Ajustar pela roda", 'B', "true", 0.0, 1.0, 1.0)
             .legacy("zoom", "cameraCinematica", "Câmera cinematográfica", 'B', "false", 0.0, 1.0, 1.0)
             .legacy("zoom", "sensibilidade", "Sensibilidade", 'D', "0.6", 0.1, 1.0, 0.05),
+        "perspective" => b
+            .bind("Toggle Perspective", "Olhar em volta")
+            .flag("segurar", "Segurar a tecla (soltar volta a câmera)", false)
+            .help("Desligado: aperta uma vez para soltar a câmera e outra para voltar"),
         "perspectivefov" => b.range_s("step", "Graus por passo", 5.0, 1.0, 15.0, 1.0, "°").flag("smooth", "Transição suave", true),
         "chat" => b
             .legacy("chat", "suave", "Animação suave", 'B', "true", 0.0, 1.0, 1.0)
