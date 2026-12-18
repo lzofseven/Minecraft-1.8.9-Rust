@@ -262,7 +262,20 @@ fn first_frame(img: RgbaImage) -> RgbaImage {
     }
 }
 
+/// Partes do pacote Old Animations (1.7.10) na primeira pessoa (`mod_animacoes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Velho17 {
+    /// O soco continua com a espada defendendo, comendo, bebendo e puxando o arco (o 1.7 sempre aplica o balanço).
+    pub blockhit: bool,
+    /// Itens planos com o `renderItemIn2D` do 1.7 (espada e ferramentas no ângulo antigo; vara girada).
+    pub itens: bool,
+    /// O arco estica no eixo do próprio item, como no 1.7.
+    pub arco: bool,
+}
+
 pub struct FirstPerson {
+    /// Pacote Old Animations, relido a cada tick do `mod_animacoes`.
+    pub velho: Velho17,
     /// `itemToRender`, `equippedItemSlot`, `equippedProgress`.
     pub item: Option<Slot>,
     slot: i32,
@@ -275,7 +288,7 @@ pub struct FirstPerson {
 
 impl Default for FirstPerson {
     fn default() -> Self {
-        Self { item: None, slot: -1, equipped: 0.0, prev_equipped: 0.0, item_slot: -1 }
+        Self { velho: Velho17::default(), item: None, slot: -1, equipped: 0.0, prev_equipped: 0.0, item_slot: -1 }
     }
 }
 
@@ -414,13 +427,17 @@ impl FirstPerson {
             let use_ticks = p.item_use.map(|u| u.max_duration - u.count);
             let Some(model) = items.get_for(item.id, item.damage, entity_override(item.id, fishing, use_ticks), jar, table, r) else { return out };
             let using = p.item_use.filter(|u| u.count > 0);
+            let v = self.velho;
+            // 1.7.10: o deslocamento e os giros do soco valem também com o item em uso (blockhit).
+            let (soco, s) = if v.blockhit { (item_used(f1), f1) } else { (Mat4::IDENTITY, 0.0) };
             match using {
                 Some(u) => match u.action {
                     UseAction::Eat | UseAction::Drink => {
-                        m *= drinking(u.count, partial, u.max_duration) * transform_first_person(f, 0.0);
+                        m *= drinking(u.count, partial, u.max_duration) * soco * transform_first_person(f, s);
                     }
-                    UseAction::Block => m *= transform_first_person(f, 0.0) * block_transform(),
-                    UseAction::Bow => m *= transform_first_person(f, 0.0) * bow_transform(u.count, partial, u.max_duration),
+                    UseAction::Block => m *= soco * transform_first_person(f, s) * block_transform(),
+                    UseAction::Bow if v.arco => m *= soco * transform_first_person(f, s) * bow_transform_17(u.count, partial, u.max_duration),
+                    UseAction::Bow => m *= soco * transform_first_person(f, s) * bow_transform(u.count, partial, u.max_duration),
                 },
                 None => m *= item_used(f1) * transform_first_person(f, f1),
             }
@@ -432,7 +449,13 @@ impl FirstPerson {
                 out.push(DrawItem { tex: Tex::Custom(tex), geo, translucent: false });
                 return out;
             }
-            model.emit(m, false, &lights, light, &mut geo);
+            if v.itens && !model.gui3d {
+                // 1.7: `shouldRotateAroundWhenRendering` gira 180° em Y antes do `renderItem`.
+                let gira = if crate::gen_item_flags::ROTATE_AROUND.contains(&item.id) { rot(180.0, 0.0, 1.0, 0.0) } else { Mat4::IDENTITY };
+                model.emit_raw(m * gira * plano_17(), &lights, light, &mut geo);
+            } else {
+                model.emit(m, false, &lights, light, &mut geo);
+            }
             out.push(DrawItem { tex: model.tex, geo, translucent: model.translucent });
         } else if let Some((tex, slim, parts)) = skin {
             m *= arm_transform(f, f1);
@@ -515,6 +538,59 @@ fn bow_transform(count: i32, partial: f32, max: i32) -> Mat4 {
         m *= tr(f4 * 0.0, f4 * 0.01, f4 * 0.0);
     }
     m * tr(f1 * 0.0, f1 * 0.0, f1 * 0.1) * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + f1 * 0.2))
+}
+
+/// O arco do 1.7.10: o mesmo começo do `doBowTransformations`, mas o esticão é no eixo do item
+/// (`Rz(-335) Ry(-50)`, escala em Z em volta de y = 0,5, e o giro de volta).
+fn bow_transform_17(count: i32, partial: f32, max: i32) -> Mat4 {
+    let base = bow_transform(count, partial, max);
+    let f = max as f32 - (count as f32 - partial + 1.0);
+    let f1 = ((f / 20.0) * (f / 20.0) + (f / 20.0) * 2.0) / 3.0;
+    let f1 = f1.min(1.0);
+    // `bow_transform` termina com a escala 1.8; ela sai e entra a do 1.7.
+    base * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 / (1.0 + f1 * 0.2)))
+        * rot(-335.0, 0.0, 0.0, 1.0)
+        * rot(-50.0, 0.0, 1.0, 0.0)
+        * tr(0.0, 0.5, 0.0)
+        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + f1 * 0.2))
+        * tr(0.0, -0.5, 0.0)
+        * rot(50.0, 0.0, 1.0, 0.0)
+        * rot(335.0, 0.0, 0.0, 1.0)
+}
+
+/// `ItemRenderer.renderItem` do 1.7.10 para item plano, até o `renderItemIn2D`, já com o -0,5 do modelo 1.8:
+/// o 1,5x deitado (`Ry(50) Rz(335)`) e o mapa do modelo gerado (0..16, frente em +Z) para o do `renderItemIn2D`
+/// (espelhado em X: x = 0 é o `maxU`; espessura de 1/16 para -Z). Substitui o `display` do JSON.
+pub fn plano_17() -> Mat4 {
+    tr(0.0, -0.3, 0.0)
+        * Mat4::from_scale(Vec3::splat(1.5))
+        * rot(50.0, 0.0, 1.0, 0.0)
+        * rot(335.0, 0.0, 0.0, 1.0)
+        * tr(-0.9375, -0.0625, 0.0)
+        * tr(0.5, 0.5, -0.03125)
+        * rot(180.0, 0.0, 1.0, 0.0)
+        * tr(-0.5, -0.5, -0.5)
+}
+
+/// `RenderPlayer`/`RenderBiped.renderEquippedItems` do 1.7.10 para item plano, depois do `postRender` do braço e
+/// do `translate(-0.0625, 0.4375, 0.0625)`: arco, item `isFull3D` (com a pose de defesa) ou item comum.
+pub fn terceira_17(id: i16, defendendo: bool) -> Mat4 {
+    use crate::gen_item_flags::{FULL_3D, ROTATE_AROUND};
+    let m = if id == 261 {
+        tr(0.0, 0.125, 0.3125) * rot(-20.0, 0.0, 1.0, 0.0) * Mat4::from_scale(Vec3::new(0.625, -0.625, 0.625)) * rot(-100.0, 1.0, 0.0, 0.0) * rot(45.0, 0.0, 1.0, 0.0)
+    } else if FULL_3D.contains(&id) {
+        let mut m = Mat4::IDENTITY;
+        if ROTATE_AROUND.contains(&id) {
+            m *= rot(180.0, 0.0, 0.0, 1.0) * tr(0.0, -0.125, 0.0);
+        }
+        if defendendo {
+            m *= tr(0.05, 0.0, -0.1) * rot(-50.0, 0.0, 1.0, 0.0) * rot(-10.0, 1.0, 0.0, 0.0) * rot(-60.0, 0.0, 0.0, 1.0);
+        }
+        m * tr(0.0, 0.1875, 0.0) * Mat4::from_scale(Vec3::new(0.625, -0.625, 0.625)) * rot(-100.0, 1.0, 0.0, 0.0) * rot(45.0, 0.0, 1.0, 0.0)
+    } else {
+        tr(0.25, 0.1875, -0.1875) * Mat4::from_scale(Vec3::splat(0.375)) * rot(60.0, 0.0, 0.0, 1.0) * rot(-90.0, 1.0, 0.0, 0.0) * rot(20.0, 0.0, 0.0, 1.0)
+    };
+    m * plano_17()
 }
 
 /// `renderPlayerArm` até o `renderRightArm`.
@@ -794,6 +870,59 @@ mod tests {
         assert_eq!(q.len(), 2 + 4);
         // Tiras de 1/16 de espessura em z (7,5 a 8,5).
         assert!(q.iter().all(|q| q.pos.iter().all(|p| p.z == 7.5 || p.z == 8.5)));
+    }
+
+    fn perto(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-3
+    }
+
+    #[test]
+    fn plano_17_cai_no_render_item_in_2d_do_1_7() {
+        // Sem o 1,5x deitado: só o mapa do modelo gerado para o `renderItemIn2D`.
+        let mapa = tr(0.5, 0.5, -0.03125) * rot(180.0, 0.0, 1.0, 0.0) * tr(-0.5, -0.5, -0.5);
+        // Canto de cima à direita da textura (u = 1, v = 0) na face da frente (z = 8,5 px): no 1.7 é (0, 1, -1/16),
+        // o vértice `(0, 1, -t)` com `maxU, minV` da face de trás, que é a que mostra a textura sem espelhar.
+        assert!(perto(mapa.transform_point3(Vec3::new(1.0, 1.0, 8.5 / 16.0)), Vec3::new(0.0, 1.0, -0.0625)));
+        assert!(perto(mapa.transform_point3(Vec3::new(0.0, 0.0, 7.5 / 16.0)), Vec3::new(1.0, 0.0, 0.0)));
+        // Com o 1,5x: a diagonal do item cresce 1,5 vez (o 1.7 desenha o item 2D maior que o modelo 1.8 da mão).
+        let m = plano_17();
+        let d = m.transform_point3(Vec3::new(1.0, 1.0, 0.5)) - m.transform_point3(Vec3::new(0.0, 0.0, 0.5));
+        assert!((d.length() - 1.5 * 2f32.sqrt()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn espada_1_7_fica_perto_da_1_8_no_canto_direito() {
+        // A espada (handheld: rotação 0/-135/25, translação 0/4/2, escala 1,7) parada na mão nas duas versões:
+        // o 1.7 muda o ângulo, mas não pode ir para o outro lado da tela nem sumir (erro de sinal).
+        let d = Display { rotation: Vec3::new(0.0, -135.0, 25.0), translation: Vec3::new(0.0, 4.0, 2.0) / 16.0, scale: Vec3::splat(1.7) };
+        let mao = transform_first_person(0.0, 0.0);
+        let v18 = mao * Mat4::from_scale(Vec3::splat(2.0)) * d.matrix() * Mat4::from_scale(Vec3::splat(0.5)) * tr(-0.5, -0.5, -0.5);
+        let v17 = mao * plano_17();
+        for p in [Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 1.0, 0.5), Vec3::new(0.0, 0.0, 0.5)] {
+            let (a, b) = (v18.transform_point3(p), v17.transform_point3(p));
+            assert!((a - b).length() < 0.16, "{p} {a} {b}");
+            assert!(b.x > 0.0 && b.z < 0.0, "na frente e à direita: {b}");
+        }
+    }
+
+    #[test]
+    fn terceira_17_defesa_gira_so_o_item_full_3d() {
+        let espada = (terceira_17(267, false), terceira_17(267, true));
+        assert!(!espada.0.abs_diff_eq(espada.1, 1e-4), "espada defendendo muda");
+        let maca = (terceira_17(260, false), terceira_17(260, true));
+        assert!(maca.0.abs_diff_eq(maca.1, 1e-4), "maçã não tem pose de defesa");
+        // A vara gira 180° em Z: a ponta troca de lado em relação à espada.
+        assert!(!terceira_17(346, false).abs_diff_eq(espada.0, 1e-4));
+    }
+
+    #[test]
+    fn arco_1_7_comeca_igual_e_estica_no_eixo_do_item() {
+        // Recém-puxado (f1 = 0): sem esticão, os dois arcos coincidem.
+        assert!(bow_transform_17(72000, 1.0, 72000).abs_diff_eq(bow_transform(72000, 1.0, 72000), 1e-4));
+        // Puxado até o fim: o 1.8 estica em Z puro, o 1.7 não.
+        let (a, b) = (bow_transform(71900, 0.0, 72000), bow_transform_17(71900, 0.0, 72000));
+        assert!(!a.abs_diff_eq(b, 1e-3));
+        assert!(b.is_finite());
     }
 
     #[test]

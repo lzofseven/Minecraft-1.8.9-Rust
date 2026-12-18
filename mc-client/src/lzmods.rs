@@ -90,6 +90,16 @@ pub struct Animacoes {
     pub agachar_1_7: bool,
     /// `sneakBobbing = V1_21_2`: o balanço da câmera segue andando agachado.
     pub balanco_agachado: bool,
+    /// Old Animations (1.7.10): o soco continua com a espada defendendo, comendo e no arco.
+    pub blockhit: bool,
+    /// Segurar o ataque usando um item balança a mão (só a animação local, sem pacote).
+    pub soco_usando: bool,
+    /// Itens planos na mão em 1ª e 3ª pessoa no ângulo do 1.7 (espada, ferramentas, vara) e a defesa do 1.7.
+    pub itens_1_7: bool,
+    /// O arco estica no eixo do item, como no 1.7.
+    pub arco_1_7: bool,
+    /// Corações sem piscar ao tomar dano nem ao curar.
+    pub vida_sem_piscar: bool,
 }
 
 impl Animacoes {
@@ -106,6 +116,11 @@ impl Animacoes {
             equip_1_7: c.int(Self::MOD, "equip", 0) == 0,
             agachar_1_7: c.int(Self::MOD, "agachar", 0) == 0,
             balanco_agachado: c.bool(Self::MOD, "balancoAgachado", true),
+            blockhit: c.bool(Self::MOD, "blockhit", true),
+            soco_usando: c.bool(Self::MOD, "socoUsando", true),
+            itens_1_7: c.bool(Self::MOD, "itens17", true),
+            arco_1_7: c.bool(Self::MOD, "arco17", true),
+            vida_sem_piscar: c.bool(Self::MOD, "vidaSemPiscar", false),
         }
     }
 }
@@ -488,11 +503,14 @@ mod tests {
         let s = settings(&[]);
         // Módulo sem opções gravadas: o estilo do OverflowAnimations do Lohan.
         let on = LzMods::from(&LzConfig::parse("mod_fps {\n B:enabled=true\n}\n"), &s).anim;
-        assert_eq!(on, Animacoes { equip_1_7: true, agachar_1_7: true, balanco_agachado: true });
+        let pacote = Animacoes { equip_1_7: true, agachar_1_7: true, balanco_agachado: true, blockhit: true, soco_usando: true, itens_1_7: true, arco_1_7: true, vida_sem_piscar: false };
+        assert_eq!(on, pacote);
         let off = LzMods::from(&LzConfig::parse("mod_animacoes {\n B:enabled=false\n}\n"), &s).anim;
         assert_eq!(off, Animacoes::default());
         let mixed = LzMods::from(&LzConfig::parse("mod_animacoes {\n B:enabled=true\n I:equip=1\n I:agachar=0\n B:balancoAgachado=false\n}\n"), &s).anim;
-        assert_eq!(mixed, Animacoes { equip_1_7: false, agachar_1_7: true, balanco_agachado: false });
+        assert_eq!(mixed, Animacoes { equip_1_7: false, balanco_agachado: false, ..pacote });
+        let so_pacote = LzMods::from(&LzConfig::parse("mod_animacoes {\n B:blockhit=false\n B:socoUsando=false\n B:itens17=false\n B:arco17=false\n B:vidaSemPiscar=true\n}\n"), &s).anim;
+        assert_eq!(so_pacote, Animacoes { blockhit: false, soco_usando: false, itens_1_7: false, arco_1_7: false, vida_sem_piscar: true, ..pacote });
         // Sem lztweaks.cfg nenhum mod vale: Java puro.
         assert_eq!(LzMods::from(&LzConfig::parse(""), &s).anim, Animacoes::default());
     }

@@ -75,6 +75,8 @@ pub trait Mundo {
     fn enviar(&mut self, pacote: Vec<u8>);
     /// `thePlayer.swingItem()` (animação e C0A).
     fn balancar(&mut self);
+    /// Só a animação do `swingItem`, sem o C0A (soco durante o uso do Old Animations).
+    fn balancar_local(&mut self);
     /// `attackTargetEntityWithCurrentItem` (o C02 já saiu).
     fn atacar(&mut self, id: i32);
     /// O mundo do `onPlayerDestroyBlock`: `playAuxSFX(2001)`, `setBlockToAir`, `onBlockDestroyedByPlayer`.
@@ -105,6 +107,8 @@ pub trait Mundo {
 pub struct Controle {
     /// As teclas de ataque, usar e escolher bloco.
     pub teclas: Teclas,
+    /// Old Animations: segurar o ataque usando um item balança a mão só no cliente (`mod_animacoes`).
+    pub soco_usando: bool,
     // PlayerControllerMP
     bloco_atual: Pos,
     item_batendo: Option<Slot>,
@@ -124,6 +128,7 @@ impl Default for Controle {
     fn default() -> Self {
         Self {
             teclas: Teclas::default(),
+            soco_usando: false,
             bloco_atual: SEM_BLOCO,
             item_batendo: None,
             dano: 0.0,
@@ -430,6 +435,11 @@ impl Controle {
             while self.teclas.ataque.is_pressed() {}
             while self.teclas.usar.is_pressed() {}
             while self.teclas.escolher.is_pressed() {}
+            // O 1.7.10 seguia o `sendClickBlockToController` com o item em uso (o 1.8 barra com `isUsingItem`);
+            // aqui só a animação, sem C0A nem quebra, para não mudar nada no servidor.
+            if self.soco_usando && m.usando() && self.teclas.ataque.is_key_down() {
+                m.balancar_local();
+            }
         } else {
             while self.teclas.ataque.is_pressed() {
                 self.click_mouse(m);

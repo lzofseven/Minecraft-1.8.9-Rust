@@ -2157,8 +2157,11 @@ impl Game {
         // mod_animacoes, relido a cada tick (o jogador é recriado no respawn): a única fonte é o `self.lz`.
         let anim = self.lz.anim;
         self.camera.legacy_sneak = anim.agachar_1_7;
-        self.entities.legacy_sneak = anim.agachar_1_7;
+        self.entities.legado = crate::models::Legado { agachar: anim.agachar_1_7, itens: anim.itens_1_7 };
         self.player.sneak_bobbing = anim.balanco_agachado;
+        self.first_person.velho = crate::first_person::Velho17 { blockhit: anim.blockhit, itens: anim.itens_1_7, arco: anim.arco_1_7 };
+        self.controle.soco_usando = anim.soco_usando;
+        self.hud.vida_sem_piscar = anim.vida_sem_piscar;
         // EntityRenderer.updateRenderer roda antes do updateEntities.
         self.camera.tick(&self.player);
         let zoom_down = self.zoom_down();
@@ -6779,6 +6782,9 @@ impl crate::controle::Mundo for Game {
     }
     fn balancar(&mut self) {
         self.swing();
+    }
+    fn balancar_local(&mut self) {
+        self.player.swing_item();
     }
     fn atacar(&mut self, id: i32) {
         self.attack_target_entity_with_current_item(id);

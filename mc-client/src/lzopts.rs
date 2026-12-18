@@ -617,7 +617,16 @@ pub fn module_options(id: &str) -> Vec<Opt> {
             .help("1.7 re-equipa ao trocar de slot; 1.8 só quando a pilha muda")
             .choice("agachar", "Agachar", 0, &crate::lzmods::Animacoes::AGACHAR)
             .help("1.7: a câmera desce na hora e sobe suave, e o corpo agachado não desce 0,2")
-            .flag("balancoAgachado", "Balanço da câmera agachado (1.21.2)", true),
+            .flag("balancoAgachado", "Balanço da câmera agachado (1.21.2)", true)
+            .header("Old Animations (1.7)")
+            .flag("blockhit", "Blockhit", true)
+            .help("O soco continua com a espada defendendo, comendo, bebendo e no arco")
+            .flag("socoUsando", "Soco durante o uso", true)
+            .help("Segurar o ataque usando um item balança a mão (só a animação, nada vai ao servidor)")
+            .flag("itens17", "Posição dos itens 1.7", true)
+            .help("Espada, ferramentas, vara e itens planos na mão como no 1.7, em 1ª e 3ª pessoa, e a defesa da 3ª pessoa")
+            .flag("arco17", "Arco 1.7", true)
+            .flag("vidaSemPiscar", "Corações sem piscar", false),
         "labelbg" => b
             .header("Jogadores")
             .flag("players", "Mostrar fundo", true)

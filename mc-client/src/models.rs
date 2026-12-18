@@ -218,11 +218,23 @@ pub struct Anim {
     /// Agachar 1.7 do OverflowAnimations (`MixinHumanoidModel_OldSneak` e afins): o corpo, a armadura, a cabeça
     /// usada e o item na mão não descem os 0,2 do `render` agachado; a pose do `setRotationAngles` continua.
     pub legacy_sneak: bool,
+    /// Old Animations: item na mão com o `renderEquippedItems` do 1.7.10 e defesa sem o giro do braço em Y
+    /// (`rotateAngleY = -0.5235988` só existe a partir do 1.8).
+    pub legacy_items: bool,
     pub riding: bool,
     /// 0 = mão vazia, 1 = segurando, 3 = defendendo.
     pub held_right: i32,
     pub aimed_bow: bool,
     pub child: bool,
+}
+
+/// Partes do pacote Old Animations que mexem nos modelos das entidades (`mod_animacoes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Legado {
+    /// `Anim::legacy_sneak`.
+    pub agachar: bool,
+    /// `Anim::legacy_items`.
+    pub itens: bool,
 }
 
 /// `ModelBiped` com as camadas externas do `ModelPlayer` quando `wear` existe.
@@ -478,7 +490,7 @@ impl Biped {
         self.right_arm.rot.z = 0.0;
         if matches!(a.held_right, 1 | 3) {
             self.right_arm.rot.x = self.right_arm.rot.x * 0.5 - 0.31415927 * a.held_right as f32;
-            if a.held_right == 3 {
+            if a.held_right == 3 && !a.legacy_items {
                 self.right_arm.rot.y = -0.5235988;
             }
         }

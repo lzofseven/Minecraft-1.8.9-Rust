@@ -137,6 +137,8 @@ pub struct Hud {
     pub effects: Effects,
     pub track: Track,
     pub blink: HealthBlink,
+    /// Old Animations: corações sem piscar nem mostrar a vida perdida (`mod_animacoes`).
+    pub vida_sem_piscar: bool,
     pub boss: BossStatus,
     pub portal: Portal,
     pub horse_jump: HorseJump,
@@ -246,6 +248,7 @@ impl Default for Hud {
             effects: Effects::default(),
             track: Track::new(),
             blink: HealthBlink::default(),
+            vida_sem_piscar: false,
             boss: BossStatus::default(),
             portal: Portal::default(),
             horse_jump: HorseJump::default(),
@@ -794,7 +797,7 @@ impl Hud {
         use crate::hud_stats::{AIR, ARMOR, FOOD, HEALTH};
         use crate::lzcfg::STAT_STYLE_VANILLA;
         let (blink, last) = self.blink.step(self.health, self.hurt_resistant_time, self.ticks as i32, self.env.now_ms);
-        let stats = self.stats(blink, last);
+        let stats = self.stats(blink && !self.vida_sem_piscar, last);
         let saved = ui.transform;
         let icons = crate::hud_stats::layout(&stats, w, h);
         for i in &icons {

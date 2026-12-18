@@ -125,6 +125,9 @@ impl Mundo for Falso {
     fn balancar(&mut self) {
         self.p.push("C0A".into());
     }
+    fn balancar_local(&mut self) {
+        self.p.push("soco local".into());
+    }
     fn atacar(&mut self, _id: i32) {
         self.ataques += 1;
     }
@@ -405,6 +408,19 @@ fn usando_item_descarta_os_cliques_da_fila() {
     c.teclas.evento(-100, false);
     assert!(tick(&mut c, &mut m).is_empty(), "defendendo: o golpe da fila some");
     assert_eq!(c.teclas.ataque.fila(), 0);
+}
+
+#[test]
+fn soco_durante_o_uso_so_anima_e_so_com_o_ataque_seguro() {
+    let (mut c, mut m) = (controle(), Falso::new(Mira::Entidade(7)));
+    m.usando = true;
+    c.teclas.evento(-100, true);
+    c.teclas.evento(-99, true);
+    assert!(tick(&mut c, &mut m).is_empty(), "desligado: igual ao 1.8");
+    c.soco_usando = true;
+    assert_eq!(tick(&mut c, &mut m), ["soco local"], "nada de C0A nem C02");
+    c.teclas.evento(-100, false);
+    assert!(tick(&mut c, &mut m).is_empty(), "soltou o ataque");
 }
 
 #[test]

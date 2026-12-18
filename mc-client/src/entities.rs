@@ -866,8 +866,8 @@ pub struct Entities {
     pub front_view: bool,
     /// `mod_ping.aboveHeads`: o estilo do `mod_nametags` (mesmo desligado) para a linha do ping acima do nome.
     pub ping_style: Option<crate::lzcfg::NameStyle>,
-    /// `mod_animacoes` agachar 1.7: modelos de jogador agachados sem os 0,2 (`Anim::legacy_sneak`).
-    pub legacy_sneak: bool,
+    /// `mod_animacoes` (Old Animations): agachar 1.7 sem os 0,2 (`Anim::legacy_sneak`) e itens na mão do 1.7 (`Anim::legacy_items`).
+    pub legado: crate::models::Legado,
     /// `mod_labelbg`: o fundo dos nomes no estilo do Minecraft, de jogadores e de hologramas (armor stands e outras
     /// entidades com nome).
     pub label_bg: crate::lzcfg::LabelBg,
@@ -946,7 +946,8 @@ impl Entities {
             head_pitch: pitch,
             swing: p.swing(t),
             sneak: p.sneaking,
-            legacy_sneak: self.legacy_sneak,
+            legacy_sneak: self.legado.agachar,
+            legacy_items: self.legado.itens,
             // RenderPlayer.setModelVisibilities: 1 segurando, 3 defendendo; arco puxado arma os braços.
             held_right: match (held.is_some(), using.map(|u| u.action)) {
                 (false, _) => 0,
@@ -1007,11 +1008,11 @@ impl Entities {
         let lights = view.lights.map(|l| (linear * l).normalize());
         let white = self.textures.white(r);
         let (mut glow, mut out) = (HashMap::new(), HashMap::new());
-        let legacy_sneak = self.legacy_sneak;
+        let legado = self.legado;
         let Self { list, players, textures, cache, world_time, .. } = self;
         let mut fx = crate::naovivas::Fx { cam, world, glow: &mut glow, time: *world_time, cache, body: true, sem_morte: false };
         let vehicle = e.riding.and_then(|v| list.get(&v));
-        draw_model(&e, &mut fx, Vec3::ZERO, 1.0, FULL_LIGHT, 1.0, textures, r, jar, players, white, items, table, lights, legacy_sneak, vehicle, &mut out);
+        draw_model(&e, &mut fx, Vec3::ZERO, 1.0, FULL_LIGHT, 1.0, textures, r, jar, players, white, items, table, lights, legado, vehicle, &mut out);
         out.into_iter()
             .map(|(tex, mut geo)| {
                 for v in &mut geo.vertices {
@@ -1916,7 +1917,7 @@ impl Entities {
         own: Option<Anchor>,
         occlusion: Option<&crate::culling::Occlusion<'_>>,
     ) -> Vec<DrawItem> {
-        let legacy_sneak = self.legacy_sneak;
+        let legado = self.legado;
         static MEDIR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if self.tempos.is_none() && *MEDIR.get_or_init(|| std::env::var_os("MINE_RS_STATS").is_some()) {
             self.tempos = Some(TemposEnt::novo());
@@ -2046,11 +2047,11 @@ impl Entities {
                 // Abate: o modelo deste quadro vai para o efeito (sem tinta, sombra nem nome) e some da tela.
                 if abate_palco.pedido(e.id) {
                     let mut mapa = abate_palco.mapa();
-                    draw_model(e, &mut crate::naovivas::Fx { cam, world, glow: &mut glow, time, cache, body: !layers_only, sem_morte }, p, partial, light, brightness, textures, r, jar, players, white, items, table, crate::models::WORLD_LIGHTS, legacy_sneak, e.riding.and_then(|v| list.get(&v)), &mut mapa);
+                    draw_model(e, &mut crate::naovivas::Fx { cam, world, glow: &mut glow, time, cache, body: !layers_only, sem_morte }, p, partial, light, brightness, textures, r, jar, players, white, items, table, crate::models::WORLD_LIGHTS, legado, e.riding.and_then(|v| list.get(&v)), &mut mapa);
                     abate_palco.capturar(e.id, p, mapa);
                     continue;
                 }
-                draw_model(e, &mut crate::naovivas::Fx { cam, world, glow: &mut glow, time, cache, body: !layers_only, sem_morte }, p, partial, light, brightness, textures, r, jar, players, white, items, table, crate::models::WORLD_LIGHTS, legacy_sneak, e.riding.and_then(|v| list.get(&v)), target);
+                draw_model(e, &mut crate::naovivas::Fx { cam, world, glow: &mut glow, time, cache, body: !layers_only, sem_morte }, p, partial, light, brightness, textures, r, jar, players, white, items, table, crate::models::WORLD_LIGHTS, legado, e.riding.and_then(|v| list.get(&v)), target);
                 if ghost {
                     for (tex, mut geo) in scratch {
                         geo.vertices.iter_mut().for_each(|v| v.color[3] = 38);
@@ -2548,6 +2549,10 @@ pub fn biped_layers(
         item.emit_entity(&ent, m, true, &lights, light, out.entry(Tex::Custom(tex)).or_default());
         return;
     }
+    if anim.legacy_items && !item.gui3d {
+        item.emit_raw(m * crate::first_person::terceira_17(w.id, anim.held_right == 3), &lights, light, out.entry(item.tex).or_default());
+        return;
+    }
     item.emit(m, true, &lights, light, out.entry(item.tex).or_default());
 }
 
@@ -2638,7 +2643,7 @@ pub fn emit_cape(geo: &mut Geometry, mat: &Mat4, c: &Cape, light: [u8; 4], tint:
 
 /// Os argumentos do `setRotationAngles` e o giro do corpo (`RendererLivingEntity.doRender`) de uma entidade viva da
 /// lista; `vehicle` é a montaria (`ridingEntity`), que deixa o modelo sentado (`mainModel.isRiding`).
-fn living_anim(e: &Entity, t: f32, vehicle: Option<&Entity>, legacy_sneak: bool) -> (Anim, f32) {
+fn living_anim(e: &Entity, t: f32, vehicle: Option<&Entity>, legado: crate::models::Legado) -> (Anim, f32) {
     let own_body = lerp_rot(e.prev_body_yaw, e.body_yaw, t);
     let head = lerp_rot(e.prev_head_yaw, e.head_yaw, t);
     let (body, head_yaw) = ride_angles(head, own_body, vehicle, t);
@@ -2652,7 +2657,8 @@ fn living_anim(e: &Entity, t: f32, vehicle: Option<&Entity>, legacy_sneak: bool)
         head_pitch: e.prev_pitch + (e.pitch - e.prev_pitch) * t,
         swing: e.swing_at(t),
         sneak: e.sneaking(),
-        legacy_sneak,
+        legacy_sneak: legado.agachar,
+        legacy_items: legado.itens,
         riding: vehicle.is_some(),
         held_right: e.equipment[0].is_some() as i32,
         child,
@@ -2677,7 +2683,7 @@ fn draw_model(
     items: &mut crate::first_person::ItemModels,
     table: &mc_world::blocks::BlockTable,
     lights: [Vec3; 2],
-    legacy_sneak: bool,
+    legado: crate::models::Legado,
     // A montaria (`ridingEntity`), quando existe: pose sentada e o corpo dela.
     vehicle: Option<&Entity>,
     out: &mut HashMap<Tex, Geometry>,
@@ -2687,7 +2693,7 @@ fn draw_model(
     let _ = hurt;
     let tint = [1.0; 3];
     let own_body = lerp_rot(e.prev_body_yaw, e.body_yaw, t);
-    let (mut anim, body) = living_anim(e, t, vehicle, legacy_sneak);
+    let (mut anim, body) = living_anim(e, t, vehicle, legado);
     let death = if fx.sem_morte { 0.0 } else { crate::models::death_tilt(e.death_time, t) };
     fn sink_for(out: &mut HashMap<Tex, Geometry>, tex: u32, tint: [f32; 3], light: [u8; 4], lights: [Vec3; 2]) -> Sink<'_> {
         Sink { geo: out.entry(Tex::Custom(tex)).or_default(), tex: (64.0, 64.0), tint, alpha: 255, light, lights }
@@ -3742,7 +3748,7 @@ mod montaria_tests {
     /// A pose que o `draw_model` desenharia agora (tempo parcial 1).
     fn pose_of(ents: &Entities, id: i32) -> (Anim, f32) {
         let e = &ents.list[&id];
-        living_anim(e, 1.0, e.riding.and_then(|v| ents.list.get(&v)), false)
+        living_anim(e, 1.0, e.riding.and_then(|v| ents.list.get(&v)), crate::models::Legado::default())
     }
 
     #[test]
